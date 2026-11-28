@@ -2363,7 +2363,7 @@ async function filmsLike(env, wants, rules, exclude, like) {
   const add = (results, bonus) => (results || []).forEach((m) => {
     if (!m.poster_path || skip.has(String(m.id)) || found.has(m.id)) return;
     const fit = tagMatch(m.id, wants);
-    found.set(m.id, { id: m.id, score: (fit === null ? 0.4 : fit) + bonus + Math.log10(1 + (m.vote_count || 0)) * 0.05 });
+    found.set(m.id, { id: m.id, recommended: !!like && bonus === 0.4, score: (fit === null ? 0.4 : fit) + bonus + Math.log10(1 + (m.vote_count || 0)) * 0.05 });
   });
   add(recs && recs.results, 0.4);
   let searched = 0;
@@ -2373,7 +2373,13 @@ async function filmsLike(env, wants, rules, exclude, like) {
     searched += results.length;
     add(results, 0.3 - i * 0.1);
   }
-  return [...found.values()].sort((a, b) => b.score - a.score);
+  const ranked = [...found.values()].sort((a, b) => b.score - a.score);
+  // Recommendations may not be on the person's services (only their details
+  // tell), while searched films are. So both kinds get a closer look, best
+  // first, rather than recommendations filling every place.
+  const recommended = ranked.filter((c) => c.recommended).slice(0, FIND_MATCHES);
+  const searchedFilms = ranked.filter((c) => !c.recommended).slice(0, FIND_CANDIDATES);
+  return ranked.filter((c) => recommended.includes(c) || searchedFilms.includes(c));
 }
 
 async function handleFind(request, env) {
@@ -2460,19 +2466,23 @@ async function handleFind(request, env) {
     more = ((data && data.results) || []).filter((m) => m.poster_path).slice(0, FIND_CANDIDATES).map((m) => ({ id: m.id }));
   } else if (!guessesOut.length && saysSomething(wants)) {
     like = wants.likeTitle ? (await filmsTitled(env, wants.likeTitle, 0))[0] || null : null;
-    more = (await filmsLike(env, wants, rules, [], like)).slice(0, FIND_CANDIDATES);
+    more = await filmsLike(env, wants, rules, [], like);
   } else if (guessesOut.length === 1 && services.length && !guessesOut[0].where.mine.length) {
     const top = guessCards[0].d;
     const t = tagsFor(top.id);
     const similar = {
       ...cleanWants(null),
-      genres: (top.genres || []).map((g) => g.name.toLowerCase()).filter((g) => GENRE_IDS[g]).slice(0, 2),
+      // Its two most telling genres: "drama" only when it has nothing more specific.
+      genres: (() => {
+        const all = (top.genres || []).map((g) => g.name.toLowerCase()).filter((g) => GENRE_IDS[g]);
+        return (all.length > 1 ? all.filter((g) => g !== 'drama') : all).slice(0, 2);
+      })(),
       moods: t ? MOODS.filter((m) => t.moods[m] >= 2) : [],
       tones: t ? t.tones : [],
     };
     like = { id: top.id, title: top.title };
     notYours = true;
-    more = (await filmsLike(env, similar, rules, [String(top.id)], like)).slice(0, FIND_CANDIDATES);
+    more = await filmsLike(env, similar, rules, [String(top.id)], like);
   }
 
   // Kids get G or PG, and these extra films must be on the person's services.

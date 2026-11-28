@@ -1175,6 +1175,17 @@ await test('find: one film found but not on your services brings similar films t
   assert.deepEqual({ notYours: data.notYours, like: data.like }, { notYours: true, like: 'Film 102' });
   assert.equal(data.matches.length, 6);
   assert.ok(data.matches.every((c) => Number(c.id) >= 700 && c.where.mine[0].name === 'Amazon Prime Video'), 'its recommendations, on your Prime Video');
+  // Its recommendations are not on your services, but searched films are:
+  // those are shown, found by its most telling genre (thriller, not drama).
+  calls.tmdb.length = 0;
+  mock.film = (id) => ({
+    ...(id === 102 ? { genres: [{ id: 18, name: 'Drama' }, { id: 53, name: 'Thriller' }] } : {}),
+    ...(id >= 700 || id === 102 ? {} : { 'watch/providers': { results: { US: { link: 'https://jw.example', flatrate: [{ provider_id: 9, provider_name: 'Amazon Prime Video' }] } } } }),
+  });
+  const searched = await find(e, { text: 'a tense heist that goes wrong', services: [9] });
+  assert.equal(searched.data.matches.length, 6);
+  assert.ok(searched.data.matches.every((c) => Number(c.id) < 700));
+  assert.equal(new URL('https://x' + calls.tmdb.find((c) => c.startsWith('/3/discover'))).searchParams.get('with_genres'), '53');
   // With no services chosen there is nothing to compare, so nothing is added.
   const none = await find(e, { text: 'a tense heist that goes wrong', services: [] });
   assert.deepEqual({ matches: none.data.matches.length, notYours: none.data.notYours }, { matches: 0, notYours: false });
