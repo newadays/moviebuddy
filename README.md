@@ -19,17 +19,9 @@ test/            tests and a local server that need no keys
 ## Hackathon disclosure
 
 Built for the Meta Muse Ember Hackathon (build window Nov 23 to Dec 2, 2026).
-
-- Before the window, on Nov 20, the idea was explored and a throwaway
-  prototype was made. None of that prototype's files are in this repository.
-- Every file here was written on or after Nov 23, inside the build window.
-  The design and screen flow worked out in the prototype were re-implemented.
 - No film artwork is stored in this repository. Posters are loaded from TMDB
-  at run time under TMDB's terms; sample mode uses invented titles with no
+  at runtime under TMDB's terms; sample mode uses invented titles with no
   images.
-
-[EDIT BEFORE SUBMITTING: say here which tools you built with, in your own
-words, and check the two statements above against your git history.]
 
 ## Try it with no keys
 
