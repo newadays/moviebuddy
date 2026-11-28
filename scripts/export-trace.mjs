@@ -5,7 +5,11 @@
 // Writes trace.json: every Muse Ember call the site has made, with the full
 // prompt, the reply, token counts and cost, plus totals. Rounds are kept for
 // 30 days, so run this before the submission deadline.
-import { writeFile } from 'node:fs/promises';
+//
+// The catalog tagger's calls are made from this machine, not the site. When
+// data/tag-trace.jsonl is here, its totals are added and the file is named:
+// submit it beside trace.json, since it holds every tagging prompt and reply.
+import { readFile, writeFile } from 'node:fs/promises';
 
 const site = (process.argv[2] || '').replace(/\/$/, '');
 const key = process.env.ADMIN_KEY;
@@ -46,6 +50,26 @@ const totals = {
   estimatedCostUsd: Math.round(sum('costUsd') * 1e5) / 1e5,
 };
 
+// The catalog tagger's calls, one line each.
+const tagFile = new URL('../data/tag-trace.jsonl', import.meta.url);
+const tagCalls = (await readFile(tagFile, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+const tagSum = (field) => tagCalls.reduce((total, c) => total + (c[field] || 0), 0);
+const catalogTagging = tagCalls.length ? {
+  file: 'data/tag-trace.jsonl',
+  emberCalls: tagCalls.length,
+  filmsTagged: tagCalls.filter((c) => c.ok).length,
+  inputTokens: tagSum('inputTokens'),
+  outputTokens: tagSum('outputTokens'),
+  cachedTokens: tagSum('cachedTokens'),
+  estimatedCostUsd: Math.round(tagSum('costUsd') * 1e5) / 1e5,
+} : null;
+const combined = {
+  emberCalls: totals.emberCalls + (catalogTagging ? catalogTagging.emberCalls : 0),
+  inputTokens: totals.inputTokens + (catalogTagging ? catalogTagging.inputTokens : 0),
+  outputTokens: totals.outputTokens + (catalogTagging ? catalogTagging.outputTokens : 0),
+  estimatedCostUsd: Math.round((totals.estimatedCostUsd + (catalogTagging ? catalogTagging.estimatedCostUsd : 0)) * 1e5) / 1e5,
+};
+
 await writeFile('trace.json', JSON.stringify({
   exportedAt: new Date().toISOString(),
   site,
@@ -53,8 +77,17 @@ await writeFile('trace.json', JSON.stringify({
   pricePerMillionUsd: served.last.pricePerMillionUsd,
   budget: served.last.budget,
   totals,
+  catalogTagging,
+  combined,
   rounds: all,
 }, null, 2));
 
 console.log('Wrote trace.json');
+console.log('\nThe site');
 console.table(totals);
+if (catalogTagging) {
+  console.log('\nCatalog tagging (submit data/tag-trace.jsonl too)');
+  console.table(catalogTagging);
+  console.log('\nTogether');
+  console.table(combined);
+}

@@ -8,13 +8,91 @@ services. The agent searches TMDB for films that fit the group, each person
 votes in private, and the page shows where everyone agrees. One person alone is
 a group of one, so there is a single path.
 
+Before anyone asks, Muse Ember has already read every film the site can
+recommend or ask you to rate, one call per film, and tagged how each one
+feels to watch. Those tags drive both flows (see [The catalog](#the-catalog-muse-ember-tags-every-film-first)).
+
 ```
-public/          the site (HTML, CSS, JavaScript, no build step)
-src/worker.js    the API: the agent, groups, TMDB, limits, budget, trace
-scripts/         export of the prompt/token trace
-wrangler.jsonc   Cloudflare configuration
-test/            tests and a local server that need no keys
+public/            the site (HTML, CSS, JavaScript, no build step)
+src/worker.js      the API: the agent, groups, TMDB, limits, budget, trace
+src/tags.js        how films are described: genres, moods and Ember's tags
+src/catalog.js     Ember's tags for every film, written by the tagger
+src/ember.js       Muse Ember's address, model and prices
+scripts/           the catalog tagger, and exports of the trace and feedback
+wrangler.jsonc     Cloudflare configuration
+test/              tests and a local server that need no keys
 ```
+
+## The catalog: Muse Ember tags every film first
+
+Thousands of small Ember calls on real, messy data, at about a hundredth of
+a cent each.
+
+- **Which films:** the 200 most-voted films in each genre, any era, and the
+  200 most voted rated G or PG (the films Just me asks you to rate); and every
+  film from the last five years with 50+ votes and a rating of 5.5+ (the films
+  rounds recommend). 7,723 films on Nov 28.
+- **What Ember reads:** each film's title, year, genres, runtime, US
+  certificate, overview, keywords and up to two excerpts of viewers' reviews
+  from TMDB, spoilers, sarcasm and rants included.
+- **What it writes,** in a strict JSON schema (`src/tags.js`): a 0-3 score for
+  each of the site's four moods, two to four tones from a fixed list of 26
+  ("tense", "bittersweet", "whimsical"…), pace, and intensity (how dark,
+  violent or frightening). Every answer is checked in code; one that fails the
+  check is kept out, not guessed at.
+- **What it cost:** 7,723 calls, every answer usable, **$0.98 in all, about
+  $0.00013 a film** (6.15M tokens in, 62% of them billed at the cached rate;
+  1.47M out). Calls ask for `reasoning_effort: "minimal"`: Meta's default is
+  max, and a 20-film pilot at the default spent about 2,000 output tokens a
+  film on a 40-token answer, eight times the cost.
+
+How the site uses the tags:
+
+- **Just me** learns which tones, moods and pace you like from the films you
+  rate, beside their genres, keywords, director and cast. Every candidate is
+  tagged before any detail is fetched, so how a film feels counts from the
+  first cut. A pick's reason says what it shares with a film you liked:
+  "Because you liked *Heat* · also tense and gritty".
+- **Watch with friends** still draws films at random from the group's genres,
+  but a film that suits everyone's mood fully is drawn about seven times as
+  often as an untagged one, and one that suits nobody's about a twenty-fifth as
+  often. A film that bridges two moods beats one that suits only one person.
+  With kids watching, gentler films are preferred, on top of the G/PG rule.
+- **Ember's own briefs** carry the tags, so its line on each film can say how
+  it feels without inventing anything, and the search agent sees them in its
+  results.
+- **Every card** shows the film's tones ("Tense · twisty · dark"), and *Data
+  for Nerds* shows how many films were tagged and what it cost.
+
+Each group pick's mood fit (0-3) is kept in the evaluation log beside the
+votes, so whether better-fitting films get more yes votes can be measured.
+
+```
+npm run tag -- --dry-run     # find the films and price the run: TMDB only, free
+npm run tag -- --limit 20    # a pilot: read data/tags.jsonl before going on
+npm run tag                  # the rest, up to the $2 cap
+npm run deploy               # the Worker reads the new src/catalog.js
+```
+
+Keys come from `.dev.vars` or the environment. A run can be stopped and
+started again; it skips films already tagged.
+
+| File | What |
+|---|---|
+| `src/catalog.js` | the tags the Worker reads: a short code per TMDB id, no titles or TMDB text. Committed. |
+| `data/tags.jsonl` | one line per film tagged, with its title |
+| `data/tag-trace.jsonl` | every Ember call: prompt, reply, tokens and cost |
+| `data/tag-failures.jsonl` | films whose answer was unusable (`--retry-failed` tries them again) |
+| `data/films.json` | the films found (`--rediscover` searches again) |
+
+`data/` is git-ignored, because the trace holds TMDB's text.
+
+**Money.** The tagger has its own cap, `--max-usd` (default $2), for all runs
+together, read from `data/tag-trace.jsonl`. Each call's worst case is set
+aside before it starts, so calls running at the same time cannot pass the
+cap, and a call that gets no answer is counted at its worst case, since Meta
+may still have billed it. `BUDGET_USD` is lowered to $6 to make room: $6 for
+the site and $2 for tagging leaves $2 of the $10.
 
 ## Hackathon disclosure
 
@@ -26,7 +104,7 @@ Built for the Meta Muse Ember Hackathon (build window Nov 23 to Dec 2, 2026).
 ## Try it with no keys
 
 ```
-npm test         # 29 tests against stand-in services
+npm test         # 71 tests against stand-in services
 npm run local    # the whole site on http://localhost:8790
 ```
 
@@ -93,8 +171,10 @@ Four steps, then the results:
 4. **Services**, then the results. Mood and time are not asked.
 
 Each rated film is described by its TMDB attributes, with these weights:
-genres 1, keywords 1.5, director 2, lead cast 1, decade 0.5. A like adds those
-weights to a taste profile and a dislike takes them away. Then:
+genres 1, keywords 1.5, director 2, lead cast 1, decade 0.5; and by Ember's
+tags from the catalog: each tone 1.5, each mood it clearly delivers 1, pace
+0.5. A like adds those weights to a taste profile and a dislike takes them
+away. Then:
 
 - **Candidates:** films in the picked genres released in the **last five
   years**, on at least one of your services (US, included with the
@@ -110,7 +190,8 @@ weights to a taste profile and a dislike takes them away. Then:
   share a genre when you picked two or more. If Ember is down, the three best
   scores are shown.
 - **Why it's here:** each card says "Because you liked *X*": the liked film
-  that shares the most with it.
+  that shares the most with it, and up to two tones they share ("· also tense
+  and gritty").
 - **Not for me** on a result swaps that one card for the next best match
   (`POST /api/party/:id/replace`). It is free: no round is used and Ember is
   not called. **Rate more films** adds three films per genre, then gives a new
@@ -144,7 +225,8 @@ By default (`PICKER` is `"random"` in `wrangler.jsonc`):
 2. For each of three slots it draws one film **at random** from TMDB's 200 most
    popular matches in that genre released in the **last two years**, with at
    least 50 votes and a rating of 5.5 or more. So the same few hits do not come
-   back every time.
+   back every time. The draw is weighted by how well each film suits the
+   group's moods, from Ember's tags (see [The catalog](#the-catalog-muse-ember-tags-every-film-first)).
 3. Every rule is applied in code: the shortest time anyone has (90 minutes,
    about 2 hours or all evening; each film's real running time is checked),
    the age group, and the group's services. If a genre finds nothing, the draw
@@ -231,9 +313,11 @@ visitors: first name, city and country, and how long ago.
 Going over $10 disqualifies an entry, usage during judging counts, and Meta's
 spend alert only sends an email. So the Worker enforces its own ceiling:
 
-- `BUDGET_USD` in `wrangler.jsonc` (default `8.00`) is the most the whole site
+- `BUDGET_USD` in `wrangler.jsonc` (now `6.00`) is the most the whole site
   may ever spend on Muse Ember. Before each round the Worker checks its running
   total, and once the ceiling is reached Ember is never called again.
+- The catalog tagger runs from your machine, not the site, so it has a cap of
+  its own: $2 by default, for all its runs together. $6 + $2 leaves $2.
 - Money spent on rounds that fail is counted too.
 - The usage screen shows the total spent and the ceiling to every visitor.
 
@@ -266,8 +350,9 @@ group are P1, P2…):
 | `stats` | running totals for the footer |
 
 **Data for Nerds 🤓**, at the foot of every page, shows the running totals
-from `GET /api/stats`: usage, and MRR / MAP@3 / NDCG@3 for Just me and for
-groups once each has five fully rated lists. KV has no atomic counter, so the
+from `GET /api/stats`: usage, how many films Ember tagged and what that cost,
+and MRR / MAP@3 / NDCG@3 for Just me and for groups once each has five fully
+rated lists. KV has no atomic counter, so the
 footer is a live gauge. For exact figures:
 
 ```
@@ -289,6 +374,10 @@ ADMIN_KEY=... npm run trace -- https://your-site.workers.dev
 writes `trace.json`: every Ember call the site made, with the full prompt, the
 reply, token counts and estimated cost, plus totals. Rounds are kept 30 days.
 People appear in prompts only as P1, P2; there are no names in the trace.
+
+If the catalog has been tagged, `trace.json` also has the tagger's totals
+(`catalogTagging`) and the two together (`combined`). Each tagging call, with
+its prompt and reply, is in `data/tag-trace.jsonl`: submit that file too.
 
 For the screenshot, open Meta's Usage page, set Nov 23 to Dec 2 and filter to
 Muse Ember.
@@ -328,6 +417,8 @@ address share an allowance.
   new round within a few seconds, not instantly.
 - A round with the agent is two to four Ember calls. Measure real tokens per
   round before trusting any cost estimate.
+- The tags are Ember's judgement from TMDB's text, not facts. They rank and
+  describe films; they never replace the certificate rule for kids.
 - Films only, United States only. "All your services" means the services TMDB
   and JustWatch list for the US.
 - Keep the TMDB and JustWatch credits in the footer; TMDB requires both.

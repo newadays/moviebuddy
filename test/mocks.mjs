@@ -52,9 +52,19 @@ export const calls = { tmdb: [], ember: [], turnstile: [] };
 //   bad-ids       final answer contains an invented film
 //   garbage       final answer is not JSON
 //   down          the API returns 500
-export const mock = { ember: 'good', discoverCount: 20, turnstileOk: true, runtime: 103, recentCount: null, film: null, thinVotes: 0 };
+//   network       the request never gets an answer
+export const mock = { ember: 'good', discoverCount: 20, turnstileOk: true, runtime: 103, recentCount: null, film: null, thinVotes: 0, tags: null };
 // mock.film: optional (id) => fields that override a film's details, for
 // taste tests: keywords, credits, certificate, services.
+// mock.tags: optional (brief) => the catalog tagger's answer for one film: an
+// object, or a string sent as it is. Otherwise every film is tense.
+
+function tagReply(body) {
+  const brief = JSON.parse(body.messages[1].content);
+  const answer = (mock.tags && mock.tags(brief))
+    || { moods: { lighter: 0, gripped: 3, moved: 1, amazed: 0 }, tones: ['tense', 'twisty', 'not-a-tone'], pace: 'fast', intensity: 2 };
+  return { role: 'assistant', content: typeof answer === 'string' ? answer : JSON.stringify(answer) };
+}
 
 function movie(id) {
   return { id, title: `Film ${id}`, release_date: '2019-05-01', genre_ids: [53, 80], vote_average: 7.1, poster_path: `/p${id}.jpg`, overview: `Film ${id} is a tense story about a heist that goes wrong. It keeps moving.` };
@@ -71,6 +81,7 @@ function toolCall(name, args) {
 }
 
 function emberReply(body) {
+  if (body.response_format && body.response_format.json_schema.name === 'FilmTags') return tagReply(body);
   const toolMessages = body.messages.filter((m) => m.role === 'tool');
   const films = toolMessages.flatMap((m) => { try { return JSON.parse(m.content).films || []; } catch (e) { return []; } });
   const brief = JSON.parse(body.messages[1].content);
@@ -131,6 +142,7 @@ export function installFetchMock() {
           keywords: { keywords: [{ id: 5000 + id, name: `kw${id}` }] },
           credits: { crew: [{ id: 7000 + id, job: 'Director' }], cast: [{ id: 8000 + id }] },
           release_dates: { results: [{ iso_3166_1: 'US', release_dates: [{ certification: 'PG-13' }] }] },
+          reviews: { results: [{ author: 'viewer', content: `**Gripping** from start to end.\n\nMore at https://example.com/${id}` }] },
           backdrop_path: `/b${id}.jpg`,
           ...(mock.film ? mock.film(id) : null),
         });
@@ -142,6 +154,7 @@ export function installFetchMock() {
       const body = JSON.parse(init.body);
       calls.ember.push(body);
       if (mock.ember === 'down') return new Response('{}', { status: 500 });
+      if (mock.ember === 'network') throw new TypeError('fetch failed');
       return ok({ choices: [{ message: emberReply(body), finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 100, total_tokens: 1000 } });
     }
 

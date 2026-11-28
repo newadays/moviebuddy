@@ -419,7 +419,7 @@ function inviteLink() {
 
 // A film's poster, or a plain titled block when there is none.
 function posterHtml(pick, alt) {
-  if (pick.poster) return `<img src="${esc(pick.poster)}" alt="${esc(alt)}" draggable="false">`;
+  if (pick.poster) return `<img src="${esc(pick.poster)}" alt="${esc(alt)}" draggable="false" data-fallback="${esc(pick.title)}">`;
   return `<div class="poster-blank"${alt ? ` role="img" aria-label="${esc(alt)}"` : ' aria-hidden="true"'}><span>${esc(pick.title)}</span></div>`;
 }
 
@@ -439,6 +439,14 @@ function watchInfo(pick) {
   return { headline: `Included with ${w.service}`, note };
 }
 
+// How a film feels, as Muse Ember tagged it for the catalog: "Tense · twisty · dark".
+function tonesLine(pick) {
+  const tones = (pick.tones || []).slice(0, 3);
+  if (!tones.length) return '';
+  const text = tones.join(' · ');
+  return `<span class="small tones">${esc(text[0].toUpperCase() + text.slice(1))}</span>`;
+}
+
 // The "why, where, and where it came from" block shown with every pick.
 function detailsBlock(pick) {
   const watch = watchInfo(pick);
@@ -446,11 +454,12 @@ function detailsBlock(pick) {
   const fitsLine = isGroup() && fits.length
     ? `<span class="small"><strong>Suits:</strong> ${esc(listNames(fits))}</span>`
     : '';
+  const tagged = (pick.tones || []).length ? ' How it feels was tagged by Muse Ember.' : '';
   const source = sampleMode
     ? 'An invented sample. On the live site, films come from TMDB and streaming availability from JustWatch.'
     : pick.byEmber
-    ? 'Title and poster from TMDB. Streaming availability from JustWatch. Chosen and explained by the Movie Buddy agent, built on Muse Ember.'
-    : 'Title, poster and description from TMDB. Streaming availability from JustWatch.';
+    ? `Title and poster from TMDB. Streaming availability from JustWatch. Chosen and explained by the Movie Buddy agent, built on Muse Ember.${tagged}`
+    : `Title, poster and description from TMDB. Streaming availability from JustWatch.${tagged}`;
   return `
     <div class="detail">
       <span class="label">${pick.byEmber ? 'Why this pick' : 'About this title'}</span>
@@ -622,7 +631,7 @@ function pickTile(i) {
             </div>` : '';
   return `
           <div class="tile tile--film${d ? ' tile--has-details' : ''}${open ? ' is-open' : ''}">
-            <img src="${esc(film.backdrop || film.poster)}" alt="" draggable="false">
+            <img src="${esc(film.backdrop || film.poster)}" alt="" draggable="false" data-fallback="hide">
             <span class="tile-title">${esc(film.title)}</span>
             ${d ? `<button type="button" class="tile-hit" data-action="film-details" data-id="${i}" aria-expanded="${open}" aria-controls="film-details-${i}" aria-label="${esc(film.title)}: details"></button>` : ''}
             ${panel}
@@ -813,7 +822,7 @@ const timeScreen = () => choiceScreen('How long have you got?', 'The group goes 
 function servicesScreen() {
   const buttons = services.map((s) => {
     // The logo is decoration: the name next to it is the accessible label.
-    const logo = s.logo ? `<img class="option-logo" src="${esc(s.logo)}" alt="" width="32" height="32">` : '';
+    const logo = s.logo ? `<img class="option-logo" src="${esc(s.logo)}" alt="" width="32" height="32" data-fallback="hide">` : '';
     return `<button type="button" class="option" aria-pressed="${state.answers.services.includes(s.id)}" data-action="toggle-service" data-id="${s.id}">${logo}<span>${esc(s.label)}</span></button>`;
   }).join('');
   const isLast = steps().indexOf('services') === steps().length - 1;
@@ -982,7 +991,7 @@ function rateScreen() {
     const f = slot.film;
     const canSwap = (t.swaps[slot.genre] || 0) < MAX_SWAPS && !!nextRateFilm(slot.genre);
     const poster = f.poster
-      ? `<img class="film-poster" src="${esc(f.poster)}" alt="Poster for ${esc(f.title)}" width="200" height="300">`
+      ? `<img class="film-poster" src="${esc(f.poster)}" alt="Poster for ${esc(f.title)}" width="200" height="300" data-fallback="${esc(f.title)}">`
       : `<div class="film-poster poster-blank" aria-hidden="true"><span>${esc(f.title)}</span></div>`;
     card = `
       <div class="film">
@@ -1032,10 +1041,12 @@ function recCard(p, shared) {
   const url = p.watchUrl || (p.watch && p.watch.url) || '';
   const meta = [GENRE_NAME[p.primaryGenre] || '', minutesText(p.minutes), service ? `on ${service}` : ''].filter(Boolean).join(' · ');
   const who = shared ? (shared.name ? esc(shared.name) : 'they') : 'you';
-  const because = p.becauseTitle ? `Because ${who} liked ${esc(p.becauseTitle)}`
+  // The tones it shares with that film, from Ember's tags: "· also tense and gritty".
+  const also = (p.becauseTones || []).length ? ` · also ${esc(listNames(p.becauseTones.slice(0, 2)))}` : '';
+  const because = p.becauseTitle ? `Because ${who} liked ${esc(p.becauseTitle)}${also}`
     : p.popularIn ? `A popular pick in ${esc(GENRE_LABEL[p.popularIn] || p.popularIn)}` : '';
   const art = p.backdrop
-    ? `<img class="rec-art" src="${esc(p.backdrop)}" alt="" width="780" height="439">`
+    ? `<img class="rec-art" src="${esc(p.backdrop)}" alt="" width="780" height="439" data-fallback="">`
     : '<div class="rec-art poster-blank" aria-hidden="true"></div>';
   return `
       <article class="rec"${p.id ? ` id="rec-${esc(p.id)}"` : ''}>
@@ -1043,6 +1054,7 @@ function recCard(p, shared) {
         <div class="rec-body">
           <h2 tabindex="-1">${esc(p.title)}</h2>
           <span class="small muted">${esc(meta)}</span>
+          ${tonesLine(p)}
           ${because ? `<p class="why">${ICON_UP}<span>${because}</span></p>` : ''}
           ${!shared && p.byEmber && p.why ? `<p class="small muted rec-note">${esc(p.why)}</p>` : ''}
           <div class="rec-actions">
@@ -1235,7 +1247,7 @@ function lobbyScreen() {
 // is written twice so the loop has no visible seam.
 function posterReel() {
   if (posters.length < 6) return '';
-  const row = posters.map((p) => `<img src="${esc(p.poster)}" alt="" draggable="false">`).join('');
+  const row = posters.map((p) => `<img src="${esc(p.poster)}" alt="" draggable="false" data-fallback="hide">`).join('');
   return `
     <div class="reel" aria-hidden="true"><div class="reel-track">${row}${row}</div></div>
     <p class="small muted" style="margin:0;text-align:center">Popular right now, from TMDB. Your three picks come next.</p>`;
@@ -1269,6 +1281,7 @@ function deckScreen() {
           ${pick.pickedFor ? `<span class="label">${esc(pickLabel(pick))}</span>` : ''}
           <h2>${esc(pick.title)}</h2>
           <span class="small muted">${esc(pick.meta)}</span>
+          ${tonesLine(pick)}
           ${detailsBlock(pick)}
         </div>
       </article>
@@ -2125,12 +2138,17 @@ async function loadNerds() {
   try {
     const res = await fetch(`${API_BASE}/stats`);
     if (!res.ok) return;
-    const { usage: u, recommendations: r } = await res.json();
+    const { usage: u, recommendations: r, catalog: c } = await res.json();
     const total = u.rounds.taste + u.rounds.group;
+    // Tagging the catalog: one Ember call per film, done ahead of time.
+    const catalogRow = c && c.films
+      ? `<div class="nerds__row"><dt>Catalog</dt><dd>${c.films.toLocaleString('en-US')} ${c.films === 1 ? 'film' : 'films'} tagged by Muse Ember, one call each · ${money(c.costUsd)} in all, $${(c.costUsd / c.films).toFixed(5)} a film</dd></div>`
+      : '';
     box.innerHTML = `
       <h2 class="nerds__title" id="nerds-title">Data for Nerds <span aria-hidden="true">🤓</span></h2>
       <dl class="nerds__grid">
         <div class="nerds__row"><dt>Usage</dt><dd>${plural(u.people, 'person', 'people')} · ${plural(total, 'round', 'rounds')} (${u.rounds.taste} Just me, ${u.rounds.group} groups) · ${plural(u.shares, 'share', 'shares')} · ${money(u.spentUsd)} of ${money(u.limitUsd)} agent budget</dd></div>
+        ${catalogRow}
         <div class="nerds__row nerds__row--head"><dt>Recommendations <span class="nerds__help" tabindex="0" role="note" aria-label="${esc(METRICS_HELP)}" title="${esc(METRICS_HELP)}">?</span></dt><dd></dd></div>
         ${nerdsRow('Just me', r.taste)}
         ${nerdsRow('Groups', r.group)}
@@ -2140,6 +2158,32 @@ async function loadNerds() {
     // A nicety: the page works the same without it.
   }
 }
+
+// A film image that fails to load (TMDB having a bad spell, a poster TMDB
+// removed) becomes the plain titled block used for films with no image,
+// instead of a broken frame. Each image says what to do in data-fallback:
+// the title to show, "" for an empty block, or "hide" for pictures that only
+// decorate (home tiles, the waiting strip, service logos). Errors do not
+// bubble, so this listens in the capture phase.
+document.addEventListener('error', (event) => {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || img.dataset.fallback === undefined) return;
+  if (img.dataset.fallback === 'hide') { img.remove(); return; }
+  const blank = document.createElement('div');
+  blank.className = `${img.className} poster-blank`.trim();
+  if (img.alt) {
+    blank.setAttribute('role', 'img');
+    blank.setAttribute('aria-label', img.alt);
+  } else {
+    blank.setAttribute('aria-hidden', 'true');
+  }
+  if (img.dataset.fallback) {
+    const title = document.createElement('span');
+    title.textContent = img.dataset.fallback;
+    blank.append(title);
+  }
+  img.replaceWith(blank);
+}, true);
 
 // Pasting an invite link into a tab that already has the site open.
 window.addEventListener('hashchange', () => {
