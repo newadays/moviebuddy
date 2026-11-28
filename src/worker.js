@@ -1,4 +1,6 @@
 import { scoreList } from './metrics.js';
+import { META_CHAT, EMBER_MODEL, PRICE_PER_MILLION, costUsd, usageOf } from './ember.js';
+import { GENRE_IDS, tagsFor, tagKeys, sharedTones, moodFit, drawWeight, catalogInfo } from './tags.js';
 
 /*
  * Movie Buddy: Cloudflare Worker.
@@ -30,6 +32,12 @@ import { scoreList } from './metrics.js';
  * change. Time limit, kid-safety and the group's services are applied to every
  * search in code, whatever the agent asks for.
  *
+ * Every film the site can recommend or ask someone to rate is tagged ahead of
+ * time by Muse Ember, one call per film, with how it feels to watch: moods,
+ * tones, pace and intensity (scripts/tag-catalog.mjs, read through
+ * src/tags.js). Just me learns from those tags, the random picker draws films
+ * that suit the group's moods, and each card shows them.
+ *
  * Protection, in the order a request meets it:
  *   1. same-origin check       only this site's own pages may call the API
  *   2. edge rate limit         optional binding, stops floods
@@ -43,8 +51,6 @@ import { scoreList } from './metrics.js';
 
 const TMDB = 'https://api.themoviedb.org/3';
 const TMDB_IMAGE = 'https://image.tmdb.org/t/p';
-const META_CHAT = 'https://api.meta.ai/v1/chat/completions';
-const EMBER_MODEL = 'muse-ember-1.0';
 const TURNSTILE_VERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const REGION = 'US';
 
@@ -56,15 +62,8 @@ const LOG_TTL = 60 * 60 * 24 * 30; // rounds and votes are kept 30 days for eval
 const EVAL_TTL = 60 * 60 * 24 * 365; // ranked lists and their labels: a year, no names
 const TWO_DAYS = 60 * 60 * 24 * 2;
 
-// Muse Ember list prices in US dollars per million tokens. Used only to show
-// an estimated cost; Meta's dashboard is the source of truth for billing.
-const PRICE_PER_MILLION = { input: 0.10, cachedInput: 0.004, output: 0.50 };
-
-function costUsd(u) {
-  const fresh = Math.max(0, u.input - u.cached);
-  const usd = (fresh * PRICE_PER_MILLION.input + u.cached * PRICE_PER_MILLION.cachedInput + u.output * PRICE_PER_MILLION.output) / 1e6;
-  return Math.round(usd * 1e7) / 1e7;
-}
+// Muse Ember's list prices and the cost of a call are in src/ember.js, shared
+// with the catalog tagger. Meta's dashboard is the source of truth for billing.
 
 function newTrace(variant) {
   return { variant, steps: [], tokens: 0, input: 0, output: 0, cached: 0, calls: 0, estimated: false, fallback: null, log: [] };
@@ -107,7 +106,7 @@ const ROUND_RESERVE_USD = 0.02; // more than the worst round can cost at the tok
 
 function budgetLimit(env) {
   const n = Number(env.BUDGET_USD);
-  return Number.isFinite(n) && n >= 0 ? n : 8;
+  return Number.isFinite(n) && n >= 0 ? n : 6; // as wrangler.jsonc: $6, leaving room for the tagger's $2
 }
 
 async function readSpend(env) {
@@ -128,12 +127,7 @@ async function budgetView(env) {
   return { spentUsd: Math.round(spent * 1e5) / 1e5, limitUsd: budgetLimit(env) };
 }
 
-// TMDB movie genre ids, by the names the agent uses.
-const GENRE_IDS = {
-  action: 28, adventure: 12, animation: 16, comedy: 35, crime: 80, documentary: 99,
-  drama: 18, family: 10751, fantasy: 14, history: 36, horror: 27, music: 10402,
-  mystery: 9648, romance: 10749, 'science fiction': 878, thriller: 53, war: 10752, western: 37,
-};
+// TMDB movie genre ids (GENRE_IDS) are in src/tags.js, shared with the tagger.
 const GENRE_NAMES = Object.fromEntries(Object.entries(GENRE_IDS).map(([name, id]) => [id, name]));
 
 // How many genres each person may pick.
@@ -366,7 +360,9 @@ function groupRules(party) {
   // Age group. Kids watching: only films rated G or PG in the US, never horror.
   // Adults only: no family films, unless someone asked for the family genre.
   const familyPicked = party.members.some((m) => (m.answers.genres || []).includes('family'));
-  return { runtimeCap: RUNTIME_CAP[strictest], time: strictest, kids: !!party.kids, adultsOnly: !party.kids && !familyPicked, services };
+  // Everyone's mood, one each: the random picker draws films that suit them.
+  const moods = party.members.map((m) => m.answers.mood);
+  return { runtimeCap: RUNTIME_CAP[strictest], time: strictest, kids: !!party.kids, adultsOnly: !party.kids && !familyPicked, services, moods };
 }
 
 // TMDB ranks "NR" (not rated) below G, so "PG or lower" would let unrated
@@ -468,7 +464,16 @@ async function searchFilms(env, wish, rules, seen) {
       genres: (m.genre_ids || []).map((g) => GENRE_NAMES[g]).filter(Boolean),
       rating: m.vote_average,
       overview: firstSentences(m.overview, 170),
+      ...feel(m.id),
     }));
+}
+
+// How a film feels, from the catalog Ember tagged ahead of time, for Ember's
+// briefs: its tones and the moods it clearly delivers. Nothing when untagged.
+function feel(id) {
+  const t = tagsFor(id);
+  if (!t) return {};
+  return { tones: t.tones, moods: Object.keys(t.moods).filter((m) => t.moods[m] >= 2) };
 }
 
 async function filmDetails(env, id) {
@@ -505,10 +510,13 @@ function shapePick(details, party, extra) {
   const runtime = details.runtime ? `${Math.floor(details.runtime / 60)}h ${String(details.runtime % 60).padStart(2, '0')}m` : '';
   const genre = details.genres && details.genres[0] ? details.genres[0].name : '';
   const trailer = ((details.videos && details.videos.results) || []).find((v) => v.site === 'YouTube' && v.type === 'Trailer');
+  const tags = tagsFor(details.id);
   return {
     id: String(details.id),
     title: details.title,
     meta: [year, runtime, genre].filter(Boolean).join(' · '),
+    // How it feels, as Ember tagged it: shown on the card.
+    tones: tags ? tags.tones.slice(0, 3) : [],
     minutes: details.runtime || null,
     poster: details.poster_path ? `${TMDB_IMAGE}/w500${details.poster_path}` : '',
     why: firstSentences(details.overview, 180),
@@ -533,21 +541,16 @@ async function ember(env, body) {
   if (!res.ok) throw new Error(`Ember ${res.status}`);
   const data = await res.json();
   const message = (data.choices && data.choices[0] && data.choices[0].message) || {};
-  const u = data.usage || {};
-  // Real counts when the API reports them; otherwise a rough estimate from
-  // text length, flagged so the page can say so.
-  const estimated = !(u.prompt_tokens || u.completion_tokens || u.total_tokens);
-  const input = u.prompt_tokens || (estimated ? Math.ceil(JSON.stringify(body).length / 4) : 0);
-  const output = u.completion_tokens || (estimated ? Math.ceil(JSON.stringify(message).length / 4) : 0);
-  // Cached input, if reported the way OpenAI-compatible APIs usually do. Unconfirmed for Meta.
-  const cached = (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || 0;
+  // Real token counts when the API reports them; otherwise a rough estimate
+  // from text length, flagged so the page can say so.
+  const usage = usageOf(data, body, message);
   // What was sent, for the trace. Tool definitions are named, not repeated.
   const request = {
     messages: body.messages,
     tools: body.tools ? body.tools.map((t) => t.function.name) : undefined,
     structuredOutput: body.response_format ? body.response_format.json_schema.name : undefined,
   };
-  return { message, request, tokens: u.total_tokens || input + output, input, output, cached, estimated };
+  return { message, request, ...usage };
 }
 
 // Kept word-for-word identical on every call so it bills at the cached rate.
@@ -692,6 +695,7 @@ async function runAgent(env, party, rules, history, seen, trace) {
           minutes: d.runtime,
           overview: firstSentences(d.overview, 400),
           streaming: ((region && region.flatrate) || []).map((p) => p.provider_name),
+          ...feel(d.id),
         };
       } else {
         ok = false;
@@ -815,7 +819,18 @@ function groupGenres(party) {
   return order.map((genre) => ({ genre, people: owners[genre] }));
 }
 
-const pickAtRandom = (list) => list[Math.floor(Math.random() * list.length)];
+// One film from a page of matches: at random, but weighted so films that suit
+// the group's moods, as Ember tagged them, come up more often (drawWeight in
+// src/tags.js). With no tags every film is equally likely.
+function drawFrom(pool, rules) {
+  const weights = pool.map((m) => drawWeight(m.id, rules.moods || [], rules.kids));
+  let left = Math.random() * weights.reduce((sum, w) => sum + w, 0);
+  for (let i = 0; i < pool.length; i += 1) {
+    left -= weights[i];
+    if (left < 0) return pool[i];
+  }
+  return pool[pool.length - 1];
+}
 
 // One film at random for one genre. Loosens step by step if nothing fits:
 // any streaming service, then the last RECENT_YEARS years, then any genre.
@@ -858,14 +873,15 @@ async function randomFilm(env, genre, rules, avoid, trace) {
       const data = page === 1 ? first : await tmdb(env, '/discover/movie', { ...params, page }).catch(() => null);
       const pool = ((data && data.results) || []).filter((m) => m.poster_path && !avoid.has(String(m.id)));
       if (!pool.length) continue;
-      const film = pickAtRandom(pool);
+      const film = drawFrom(pool, rules);
       avoid.add(String(film.id));
       // TMDB's runtime filter is not always right: check the film itself.
       // Some films' detail pages fail at TMDB; a film we can't load is skipped.
       const details = await filmDetails(env, film.id).catch(() => null);
       if (!details) continue;
       if (cap && details.runtime && details.runtime > cap) continue;
-      trace.steps.push({ kind: 'tool', tool: 'search_films', args: { genre: attempt.genre || 'any', years: attempt.years, any_service: !attempt.services, page, by: 'random' }, ok: true, results: pool.length, tokens: 0 });
+      const fit = moodFit(film.id, rules.moods || []);
+      trace.steps.push({ kind: 'tool', tool: 'search_films', args: { genre: attempt.genre || 'any', years: attempt.years, any_service: !attempt.services, page, by: 'random', fit }, ok: true, results: pool.length, tokens: 0 });
       return {
         id: film.id,
         title: film.title,
@@ -873,7 +889,9 @@ async function randomFilm(env, genre, rules, avoid, trace) {
         genres: (film.genre_ids || []).map((g) => GENRE_NAMES[g]).filter(Boolean),
         rating: film.vote_average,
         overview: firstSentences(film.overview, 170),
+        ...feel(film.id),
         picked_for: attempt.genre || 'any',
+        mood_fit: fit, // for the evaluation log, not for Ember
       };
     }
   }
@@ -915,10 +933,11 @@ async function runRandomPicker(env, party, rules, history, seen, trace) {
 
   let picks = [];
   try {
+    const forEmber = films.map(({ mood_fit: fit, ...film }) => film);
     const reply = await ember(env, {
       messages: [
         { role: 'system', content: RANDOM_SYSTEM },
-        { role: 'user', content: JSON.stringify({ ...groupBrief(party, history), films }) },
+        { role: 'user', content: JSON.stringify({ ...groupBrief(party, history), films: forEmber }) },
         { role: 'user', content: RANDOM_INSTRUCTION },
       ],
       response_format: { type: 'json_schema', json_schema: FINAL_SCHEMA },
@@ -939,16 +958,19 @@ async function runRandomPicker(env, party, rules, history, seen, trace) {
 // ---------------------------------------------------------------------------
 //
 // Content-based filtering. The person rates well-known films from the genres
-// they picked. Each film is described by its TMDB attributes: genres,
-// keywords, director, lead cast and decade. A like adds those attributes'
-// weights to a taste profile and a dislike takes them away. Recent films on
-// the person's own services are scored against that profile, the best ten
-// go to Ember, and Ember chooses the three to show and says why.
+// they picked. Each film is described by its TMDB attributes (genres,
+// keywords, director, lead cast and decade) and, once the catalog is tagged,
+// by how it feels as Ember tagged it (tones, the moods it delivers, pace). A
+// like adds those attributes' weights to a taste profile and a dislike takes
+// them away. Recent films on the person's own services are scored against
+// that profile, the best ten go to Ember, and Ember chooses the three to show
+// and says why.
 
 const RATE_PER_GENRE = 10; // films to rate fetched per genre: three to rate, the rest for "Haven't seen it"
 const RATE_VOTE_STEPS = [2000, 300, 50]; // votes a film to rate needs: well known first, lower for thin genres
 const RATE_PAGES = 3; // TMDB's most-voted pages a pool is drawn from
-const TASTE_WEIGHTS = { g: 1, k: 1.5, d: 2, c: 1, e: 0.5 }; // genre, keyword, director, cast, decade
+// genre, keyword, director, cast, decade; and from Ember's tags: tone, mood, pace
+const TASTE_WEIGHTS = { g: 1, k: 1.5, d: 2, c: 1, e: 0.5, t: 1.5, m: 1, p: 0.5 };
 const TASTE_DETAILS = 32; // candidates looked at closely (keywords, credits, services): 6 searches + 32 + Ember stays under 50 requests
 const TASTE_SHORTLIST = 10; // best matches Ember chooses from
 const TASTE_RESERVE = 15; // next best, kept for "Not for me" on a result
@@ -975,11 +997,13 @@ function filmFeatures(details) {
   };
 }
 
-function featureKeys(f) {
+// A film's attributes as keys: its TMDB ones from f, and its tags from the
+// catalog, looked up by id on the server so the page cannot send its own.
+function featureKeys(f, id) {
   const keys = [];
-  ['g', 'k', 'd', 'c'].forEach((type) => (f[type] || []).forEach((id) => keys.push(`${type}:${id}`)));
+  ['g', 'k', 'd', 'c'].forEach((type) => (f[type] || []).forEach((value) => keys.push(`${type}:${value}`)));
   if (f.e) keys.push(`e:${f.e}`);
-  return keys;
+  return [...keys, ...tagKeys(id)];
 }
 
 // Likes add each attribute's weight, dislikes take it away.
@@ -987,27 +1011,27 @@ function tasteProfile(ratings) {
   const profile = new Map();
   ratings.forEach((r) => {
     const sign = r.rating === 'like' ? 1 : -1;
-    featureKeys(r.f).forEach((key) => profile.set(key, (profile.get(key) || 0) + sign * TASTE_WEIGHTS[key[0]]));
+    featureKeys(r.f, r.filmId).forEach((key) => profile.set(key, (profile.get(key) || 0) + sign * TASTE_WEIGHTS[key[0]]));
   });
   return profile;
 }
 
 // How closely a film matches the profile. Dividing by the square root of the
 // number of attributes stops films with long keyword lists winning on size.
-function tasteScore(profile, f) {
-  const keys = featureKeys(f);
+function tasteScore(profile, f, id) {
+  const keys = featureKeys(f, id);
   if (!keys.length) return 0;
   return keys.reduce((sum, key) => sum + (profile.get(key) || 0), 0) / Math.sqrt(keys.length);
 }
 
 // The liked film that contributes most to a candidate's score: the one
 // sharing the most (and the weightiest) attributes with it.
-function becauseOf(liked, f) {
-  const keys = new Set(featureKeys(f));
+function becauseOf(liked, f, id) {
+  const keys = new Set(featureKeys(f, id));
   let best = null;
   let bestScore = 0;
   liked.forEach((r) => {
-    const shared = featureKeys(r.f).filter((key) => keys.has(key));
+    const shared = featureKeys(r.f, r.filmId).filter((key) => keys.has(key));
     const score = shared.reduce((sum, key) => sum + TASTE_WEIGHTS[key[0]], 0);
     if (score > bestScore) { best = r; bestScore = score; }
   });
@@ -1170,12 +1194,14 @@ async function runTastePicker(env, party, rules, taste, seen, trace) {
     }
   }
 
-  // 2. A quick score from what the search returned, to choose which to look at closely.
+  // 2. A quick score from what the search returned, to choose which to look
+  // at closely. Ember's tags are known for every candidate before any detail
+  // is fetched, so how a film feels counts from this first cut.
   const popularity = (m) => Math.log10(1 + (m.vote_count || 0)) * 0.1;
   // The closer look is shared between the genres in turn, so every picked
   // genre has candidates for the variety rule to draw on.
   const byGenre = genres.map((g) => [...found.values()].filter((c) => c.genre === g)
-    .map((c) => ({ ...c, quick: (liked.length ? tasteScore(profile, filmFeatures(c.m)) : 0) + popularity(c.m) }))
+    .map((c) => ({ ...c, quick: (liked.length ? tasteScore(profile, filmFeatures(c.m), c.m.id) : 0) + popularity(c.m) }))
     .sort((a, b) => b.quick - a.quick));
   const quick = [];
   for (let i = 0; quick.length < TASTE_DETAILS && byGenre.some((list) => i < list.length); i += 1) {
@@ -1193,12 +1219,13 @@ async function runTastePicker(env, party, rules, taste, seen, trace) {
     if (rules.kids && !['G', 'PG'].includes(usCertificate(details))) return;
     if (rules.adultsOnly && (details.genres || []).some((g) => g.id === GENRE_IDS.family)) return;
     const f = filmFeatures(details);
-    const because = liked.length ? becauseOf(liked, f) : null;
+    const because = liked.length ? becauseOf(liked, f, m.id) : null;
     ranked.push({
       id: m.id, genre, details, f,
-      score: liked.length ? tasteScore(profile, f) + popularity(m) : popularity(m) + (m.popularity || 0) / 1000,
+      score: liked.length ? tasteScore(profile, f, m.id) + popularity(m) : popularity(m) + (m.popularity || 0) / 1000,
       becauseId: because ? because.filmId : null,
       becauseTitle: because ? because.title : '',
+      becauseTones: because ? sharedTones(because.filmId, m.id) : [],
       popularIn: liked.length ? '' : genre,
     });
   });
@@ -1222,6 +1249,7 @@ async function runTastePicker(env, party, rules, taste, seen, trace) {
         year: (c.details.release_date || '').slice(0, 4),
         genres: (c.details.genres || []).map((g) => g.name),
         overview: firstSentences(c.details.overview, 200),
+        ...feel(c.id),
         match: Math.round(c.score * 100) / 100,
         because_you_liked: c.becauseTitle || null,
       })),
@@ -1259,7 +1287,7 @@ async function runTastePicker(env, party, rules, taste, seen, trace) {
   // Variety gives way rather than show fewer than three.
   if (chosen.length < 3) chosen = [...chosen, ...ranked.filter((c) => !chosen.some((x) => x.id === c.id)).slice(0, 3 - chosen.length)];
   const reserve = ranked.filter((c) => !chosen.some((x) => x.id === c.id)).slice(0, TASTE_RESERVE)
-    .map((c) => ({ id: c.id, genre: c.genre, becauseId: c.becauseId, becauseTitle: c.becauseTitle, popularIn: c.popularIn, rank: c.rank, score: c.score }));
+    .map((c) => ({ id: c.id, genre: c.genre, becauseId: c.becauseId, becauseTitle: c.becauseTitle, becauseTones: c.becauseTones, popularIn: c.popularIn, rank: c.rank, score: c.score }));
   return { picks: chosen, reserve, fromEmber, invented, rankedIds: ranked.slice(0, TASTE_SHORTLIST).map((c) => c.id) };
 }
 
@@ -1271,6 +1299,8 @@ function tasteExtra(c, details, rules) {
   return {
     becauseId: c.becauseId ? String(c.becauseId) : '',
     becauseTitle: c.becauseTitle || '',
+    // The tones this film shares with that liked film: "also tense and gritty".
+    becauseTones: (c.becauseTones || []).slice(0, 2),
     popularIn: c.popularIn || '',
     primaryGenre: c.genre,
     backdrop: details.backdrop_path ? `${TMDB_IMAGE}/w780${details.backdrop_path}` : '',
@@ -1428,6 +1458,7 @@ async function partyState(env, party, mid) {
     // Whose genre the film was drawn for, "you" first.
     pickedByNames: [...(p.pickedBy || [])].sort((a, b) => (b === mid) - (a === mid)).map((m) => (m === mid ? 'you' : names[m])).filter(Boolean),
     pickedBy: undefined,
+    moodFit: undefined, // for the evaluation log only
     watch: p.watch && watchFor(p.watch, mid, names),
     fits: undefined,
   }));
@@ -1581,6 +1612,7 @@ async function handleRound(request, env, id) {
       ...(outcome.shown.get(c.id) && outcome.shown.get(c.id).picked_for ? {
         pickedFor: outcome.shown.get(c.id).picked_for,
         pickedBy: (outcome.shown.get(c.id).picked_by || []).map((label) => labelToMid[label]).filter(Boolean),
+        moodFit: outcome.shown.get(c.id).mood_fit,
       } : {}),
     },
   )));
@@ -1777,6 +1809,8 @@ function evalRecord(party, picks, trace, rules, ranking) {
       score: ranks[p.id] && typeof ranks[p.id].score === 'number' ? Math.round(ranks[p.id].score * 1000) / 1000 : null,
       byEmber: !!p.byEmber,
       because: p.becauseTitle || (p.popularIn ? `popular in ${p.popularIn}` : ''),
+      // Groups: how well the film suited the group's moods (0-3), from Ember's tags.
+      fit: typeof p.moodFit === 'number' ? Math.round(p.moodFit * 100) / 100 : null,
     })),
     ranked: (ranking && ranking.ranked) || [],
   };
@@ -1897,8 +1931,12 @@ async function handleStats(env) {
     map: Math.round((r.ap / r.rated) * 1000) / 1000,
     ndcg: Math.round((r.ndcg / r.rated) * 1000) / 1000,
   } : { rated: 0, mrr: null, map: null, ndcg: null });
+  // What tagging the catalog cost, from src/catalog.js. Spent outside this
+  // Worker, so it is not part of spentUsd.
+  const info = catalogInfo();
   return json({
     since: stats.since,
+    catalog: { films: info.films || 0, calls: info.calls || 0, costUsd: info.costUsd || 0, taggedAt: info.to || null },
     usage: { people: wall.people, rounds: stats.rounds, shares: stats.shares, swaps: stats.swaps, clicks: stats.clicks, spentUsd: budget.spentUsd, limitUsd: budget.limitUsd },
     recommendations: { taste: { lists: stats.recs.taste.lists, ...mean(stats.recs.taste) }, group: { lists: stats.recs.group.lists, ...mean(stats.recs.group) } },
   }, 200, { 'Cache-Control': 'public, max-age=60' });
@@ -1954,6 +1992,7 @@ async function handleShare(request, env, id) {
     picks: round.picks.slice(0, 3).map((p) => ({
       title: p.title, meta: p.meta, minutes: p.minutes, backdrop: p.backdrop || '', poster: p.poster || '',
       primaryGenre: p.primaryGenre || '', becauseTitle: p.becauseTitle || '', popularIn: p.popularIn || '',
+      tones: p.tones || [], becauseTones: p.becauseTones || [],
       why: p.byEmber ? p.why : '', service: p.service || null, watchUrl: p.watchUrl || '',
     })),
   };

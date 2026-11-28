@@ -10,8 +10,24 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import worker from '../src/worker.js';
 import { makeKV, makeAssets, installFetchMock } from './mocks.mjs';
+import { useCatalog, catalogFrom, MOODS, PACES, TONES } from '../src/tags.js';
 
 installFetchMock();
+
+// The stand-in films reuse small TMDB ids, so the real catalog's tags would
+// not fit them. They get made-up tags of their own instead, varied by id, so
+// the tone lines and the catalog row in Data for Nerds show as they will live.
+const standInTags = {};
+for (let id = 1; id <= 1000; id += 1) {
+  const main = MOODS[id % MOODS.length];
+  standInTags[id] = {
+    moods: Object.fromEntries(MOODS.map((m) => [m, m === main ? 3 : (id + m.length) % 2])),
+    tones: [...new Set([TONES[id % TONES.length], TONES[(id * 7) % TONES.length], TONES[(id * 11) % TONES.length]])],
+    pace: PACES[id % PACES.length],
+    intensity: id % 4,
+  };
+}
+useCatalog(catalogFrom(standInTags, { films: 1000, calls: 1000, costUsd: 0.13, to: new Date().toISOString() }));
 
 const env = {
   USAGE: makeKV(),

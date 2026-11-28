@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import worker from '../src/worker.js';
 import { makeKV, makeAssets, installFetchMock, calls, mock } from './mocks.mjs';
 import { reciprocalRank, averagePrecision, ndcg, scoreList } from '../src/metrics.js';
+import { useCatalog, catalogFrom } from '../src/tags.js';
 
 installFetchMock();
+// The stand-in films reuse small TMDB ids that the real catalog may have
+// tagged, so every test starts with no tags; the catalog tests add their own.
+const NO_TAGS = catalogFrom({});
 const SITE = 'https://moviebuddy.example';
 let passed = 0;
 
@@ -39,6 +43,7 @@ const tools = () => calls.ember.filter((b) => b.tools).length;
 async function test(name, fn) {
   Object.assign(mock, { ember: 'good', discoverCount: 20, turnstileOk: true, runtime: 103, recentCount: null, tmdbFlaky: 0, brokenFilms: null, film: null, thinVotes: 0 });
   calls.tmdb.length = 0; calls.ember.length = 0; calls.turnstile.length = 0;
+  useCatalog(NO_TAGS);
   await fn(); passed += 1; console.log('ok  ', name);
 }
 
@@ -969,6 +974,80 @@ await test('admin feedback export: needs the key, then returns the eval records'
   assert.equal((await get('wrong')).status, 404);
   const data = await (await get('secret')).json();
   assert.ok(data.records.some((r) => r.key === `eval:${id}:1` && r.value.shown.length === 3));
+});
+
+// ---------------------------------------------------------------- the catalog Ember tagged
+
+const TENSE = { moods: { lighter: 0, gripped: 3, moved: 0, amazed: 0 }, tones: ['tense', 'twisty', 'dark'], pace: 'fast', intensity: 2 };
+const COSY = { moods: { lighter: 3, gripped: 0, moved: 1, amazed: 0 }, tones: ['warm', 'funny'], pace: 'steady', intensity: 0 };
+
+await test('catalog: Just me learns how the films you liked feel, ranks by it, and says so', async () => {
+  // The liked film is tense. Of the thriller candidates (101-140), only 130
+  // feels the same; the rest are cosy. Their TMDB attributes are alike.
+  const entries = { 900: TENSE, 130: TENSE };
+  for (let id = 101; id <= 140; id += 1) if (id !== 130) entries[id] = COSY;
+  useCatalog(catalogFrom(entries));
+  const e = env();
+  const { data } = await tasteRound(e, await soloParty(e), { ratings: [rated(900, 'like', {}, 'Liked A')] });
+  const [top] = data.party.picks;
+  assert.equal(top.id, '130');
+  assert.equal(top.becauseTitle, 'Liked A');
+  assert.deepEqual(top.becauseTones, ['tense', 'twisty'], 'two shared tones for the card');
+  assert.deepEqual(top.tones, ['tense', 'twisty', 'dark']);
+  const brief = JSON.parse(calls.ember[0].messages[1].content);
+  const offered = brief.shortlist.find((c) => c.id === 130);
+  assert.deepEqual({ tones: offered.tones, moods: offered.moods }, { tones: ['tense', 'twisty', 'dark'], moods: ['gripped'] });
+  // A dislike pushes the same feel down instead.
+  const e2 = env();
+  const disliked = await tasteRound(e2, await soloParty(e2), { ratings: [rated(900, 'dislike', {}), rated(901, 'like', {})] });
+  assert.ok(!disliked.data.party.picks.some((p) => p.id === '130'));
+});
+
+await test('catalog: the random picker draws films that suit the group\'s moods more often', async () => {
+  const entries = {};
+  for (let id = 101; id <= 200; id += 1) entries[id] = id === 150 ? TENSE : COSY;
+  useCatalog(catalogFrom(entries));
+  const random = Math.random;
+  Math.random = () => 0.5; // page 3 (films 141-160), the middle of the draw
+  try {
+    const e = env({ PICKER: 'random' });
+    const id = await party(e, { answers: { ...hostAnswers, mood: 'gripped', genres: ['thriller'] } });
+    const { data } = await round(e, id);
+    // Drawn evenly, the middle of the page is film 151. The one film that
+    // suits a gripped mood is drawn instead.
+    assert.equal(data.party.picks[0].id, '150');
+    assert.equal(data.party.picks[0].moodFit, undefined, 'the fit stays on the server');
+    const shown = JSON.parse(e.USAGE.map.get(`eval:${id}:1`)).shown;
+    assert.deepEqual(shown.map((f) => f.fit), [3, 0, 0]);
+    const brief = JSON.parse(calls.ember[0].messages[1].content);
+    assert.deepEqual(brief.films[0].tones, ['tense', 'twisty', 'dark']);
+    assert.equal(brief.films[0].mood_fit, undefined, 'Ember is not told the fit');
+  } finally {
+    Math.random = random;
+  }
+  // Untagged films are all equally likely: the middle of the page.
+  useCatalog(NO_TAGS);
+  Math.random = () => 0.5;
+  try {
+    const e = env({ PICKER: 'random' });
+    const { data } = await round(e, await party(e, { answers: { ...hostAnswers, mood: 'gripped', genres: ['thriller'] } }));
+    assert.equal(data.party.picks[0].id, '151');
+    assert.deepEqual(data.party.picks[0].tones, []);
+  } finally {
+    Math.random = random;
+  }
+});
+
+await test('catalog: the agent sees tones in its searches, cards carry them, and stats show what tagging cost', async () => {
+  useCatalog(catalogFrom({ 101: TENSE, 102: COSY }, { films: 2, calls: 3, costUsd: 0.00037, to: '2026-11-28T10:00:00.000Z' }));
+  const e = env();
+  const { data } = await round(e, await party(e));
+  const toolMessage = calls.ember.flatMap((b) => b.messages).find((m) => m.role === 'tool');
+  const films = JSON.parse(toolMessage.content).films;
+  assert.deepEqual(films.find((f) => f.id === 101).tones, ['tense', 'twisty', 'dark']);
+  assert.equal(films.find((f) => f.id === 103).tones, undefined, 'untagged films carry nothing');
+  assert.deepEqual(data.party.picks.map((p) => p.tones), [['tense', 'twisty', 'dark'], ['warm', 'funny'], []]);
+  assert.deepEqual((await stats(e)).catalog, { films: 2, calls: 3, costUsd: 0.00037, taggedAt: '2026-11-28T10:00:00.000Z' });
 });
 
 console.log(`\n${passed} tests passed`);

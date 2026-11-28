@@ -3,3 +3,6 @@
 .env
 node_modules/
 .wrangler/
+# The catalog tagger's working files: its trace holds TMDB's text. The
+# catalog the site reads is src/catalog.js, which is committed.
+data/
