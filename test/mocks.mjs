@@ -53,11 +53,24 @@ export const calls = { tmdb: [], ember: [], turnstile: [] };
 //   garbage       final answer is not JSON
 //   down          the API returns 500
 //   network       the request never gets an answer
-export const mock = { ember: 'good', discoverCount: 20, turnstileOk: true, runtime: 103, recentCount: null, film: null, thinVotes: 0, tags: null };
+export const mock = { ember: 'good', discoverCount: 20, turnstileOk: true, runtime: 103, recentCount: null, film: null, thinVotes: 0, tags: null, find: null };
 // mock.film: optional (id) => fields that override a film's details, for
 // taste tests: keywords, credits, certificate, services.
 // mock.tags: optional (brief) => the catalog tagger's answer for one film: an
 // object, or a string sent as it is. Otherwise every film is tense.
+
+// mock.find: optional (brief) => the film finder's answer. Otherwise it names
+// one real stand-in film (Film 102) and one that does not exist, and asks
+// for thrillers.
+function findReply(body) {
+  const brief = JSON.parse(body.messages[1].content);
+  const wants = { genres: ['thriller'], moods: ['gripped'], tones: ['tense'], year_from: 0, year_to: 0, max_minutes: 0, like_title: '' };
+  const answer = (mock.find && mock.find(brief)) || {
+    titles: [{ title: 'Film 102', year: 2019, why: 'heist that goes wrong' }, { title: 'A Film That Does Not Exist', year: 2021, why: 'made up' }],
+    wants,
+  };
+  return { role: 'assistant', content: JSON.stringify({ ...answer, wants: { ...wants, ...(answer.wants || {}) } }) };
+}
 
 function tagReply(body) {
   const brief = JSON.parse(body.messages[1].content);
@@ -82,6 +95,7 @@ function toolCall(name, args) {
 
 function emberReply(body) {
   if (body.response_format && body.response_format.json_schema.name === 'FilmTags') return tagReply(body);
+  if (body.response_format && body.response_format.json_schema.name === 'FindQuery') return findReply(body);
   const toolMessages = body.messages.filter((m) => m.role === 'tool');
   const films = toolMessages.flatMap((m) => { try { return JSON.parse(m.content).films || []; } catch (e) { return []; } });
   const brief = JSON.parse(body.messages[1].content);
@@ -130,6 +144,16 @@ export function installFetchMock() {
         const start = (url.searchParams.get('with_genres') === '35' ? 600 : 100) + (page - 1) * 20;
         return ok({ page, total_pages: 5, total_results: 100, results: Array.from({ length: mock.discoverCount }, (_, i) => movie(start + i + 1)) });
       }
+      // Title search: "Film 123" anywhere in the words finds that stand-in film;
+      // "Twins" finds two films of that name.
+      if (url.pathname === '/3/search/movie') {
+        const query = url.searchParams.get('query') || '';
+        if (/^twins$/i.test(query)) return ok({ results: [{ ...movie(801), title: 'Twins', release_date: '1988-12-09' }, { ...movie(802), title: 'Twins', release_date: '2024-03-01' }] });
+        const n = query.match(/film (\d+)/i);
+        return ok({ results: n ? [movie(Number(n[1])), movie(Number(n[1]) + 1)] : [] });
+      }
+      const recs = url.pathname.match(/^\/3\/movie\/(\d+)\/recommendations$/);
+      if (recs) return ok({ results: Array.from({ length: 20 }, (_, i) => movie(700 + i)) });
       if (url.pathname === '/3/movie/popular') return ok({ results: [...Array.from({ length: 20 }, (_, i) => movie(i + 1)), { id: 99, title: 'No poster', poster_path: null }] });
       if (url.pathname === '/3/watch/providers/movie') return ok({ results: [...PROVIDERS].reverse() });
       const m = url.pathname.match(/^\/3\/movie\/(\d+)$/);

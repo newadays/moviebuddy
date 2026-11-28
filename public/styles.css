@@ -943,6 +943,55 @@ textarea { font-size: 16px; resize: vertical; }
 .tonight-body p { margin: 0; }
 .tonight-body .row { padding-top: 14px; }
 
+/* ---------- Find a film: the search box, the mic, the results ---------- */
+
+.find { width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
+.find-label { font-size: 15px; font-weight: 600; }
+.find-bar { display: flex; align-items: stretch; gap: 8px; }
+.find-input { flex: 1; min-width: 0; min-height: var(--mb-control-h); font-size: 17px; }
+.find-mic {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--mb-control-h);
+  min-height: var(--mb-control-h);
+  color: var(--ink);
+  background: var(--fill);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.find-mic.is-listening {
+  color: var(--mb-on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+  animation: mb-listen 1.2s ease-in-out infinite;
+}
+@keyframes mb-listen { 50% { box-shadow: 0 0 0 6px var(--mb-glow); } }
+.find-go { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: var(--mb-control-h); padding: 0 22px; }
+.find-status { margin: 0; min-height: 20px; color: var(--soft); }
+.find-status:empty { display: none; }
+.find-examples { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.find-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.find-link { min-height: 0; padding: 0; font: inherit; color: var(--soft); text-decoration: underline; }
+.find-kids { align-items: center; }
+.find-kids input { margin: 0; }
+.find-services { gap: 8px; }
+.find-privacy { margin: 0; }
+.find-page { gap: 20px; }
+.find-head { margin: 12px 0 0; font: var(--mb-row-title); }
+.find-busy { display: flex; flex-direction: column; gap: 12px; }
+.find-where { margin: 0; font-size: 15px; }
+.find-card--yours { border-color: var(--mb-line-control); }
+
+@media (max-width: 480px) {
+  .find-go { padding: 0 16px; }
+  .find-go span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .find-mic.is-listening { animation: none; }
+}
+
 /* ---------- Usage ---------- */
 
 .bar { height: 8px; overflow: hidden; background: var(--fill); border-radius: 4px; }

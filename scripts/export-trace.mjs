@@ -36,12 +36,15 @@ async function fetchAll(kind) {
 
 const served = await fetchAll('rounds');
 const failed = await fetchAll('failed');
-const all = [...served.rounds, ...failed.rounds].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+// Searches (Find a film): one Ember call each, unless found by title for free.
+const finds = await fetchAll('finds');
+const all = [...served.rounds, ...failed.rounds, ...finds.rounds].sort((a, b) => String(a.at).localeCompare(String(b.at)));
 
 const sum = (field) => all.reduce((total, r) => total + (r[field] || 0), 0);
 const totals = {
   roundsServed: served.rounds.length,
   roundsFailed: failed.rounds.length,
+  searches: finds.rounds.length,
   emberCalls: all.reduce((total, r) => total + r.calls.length, 0),
   inputTokens: sum('inputTokens'),
   outputTokens: sum('outputTokens'),

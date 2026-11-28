@@ -295,7 +295,7 @@ const state = {
   name: profile.name || '',
   showMe: profile.showMe !== false, // show first name and city on the home page
   askName: !profile.name, // false once this device has given a name
-  answers: { mood: '', genres: [], time: '', services: [] },
+  answers: { mood: '', genres: [], time: '', services: [] }, // services: set from myServices() below
   kids: false,
   kidsChosen: false, // the kids question has been answered this time through
   partyId: '',
@@ -315,7 +315,34 @@ const state = {
   filmOpen: -1, // home page: which film tile has its details open (tap or click)
   taste: null, // Just me: the films to rate and the ratings given (see newTaste)
   shared: null, // a shared three opened from /s/<id>: { id, share } or { id, gone: true }
+  find: null, // Find a film: the search box and its results (see newFind)
 };
+
+// Find a film: the search box, the mic and the last results.
+function newFind(text) {
+  return {
+    text: text || '', // what is in the box, typed or heard
+    loading: false,
+    result: null, // the server's answer: { query, byTitle, guesses, matches, like, cost }
+    error: '',
+    listening: false,
+    micNote: '', // a line under the box: what the mic heard, or why it stopped
+    pickServices: false, // the services picker is open
+    kids: false,
+  };
+}
+state.find = newFind();
+state.answers.services = myServices();
+
+// The services this person subscribes to, kept on this device so the search
+// box and both flows start with them.
+function myServices() {
+  return (Array.isArray(profile.services) ? profile.services : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+}
+function saveServices(list) {
+  profile = { ...profile, services: [...new Set(list.map(Number))] };
+  writeStore(PROFILE_KEY, profile);
+}
 
 // Just me: everything the rating step keeps.
 function newTaste() {
@@ -345,11 +372,12 @@ function newId(length) {
 function reset(screen, keepAddress) {
   stopPolling();
   Object.assign(state, {
-    screen, mode: 'solo', answers: { mood: '', genres: [], time: '', services: [] }, kids: false, kidsChosen: false,
+    screen, mode: 'solo', answers: { mood: '', genres: [], time: '', services: myServices() }, kids: false, kidsChosen: false,
     partyId: '', mid: '', party: null, roundShown: 0, index: 0, votes: [],
     chosenId: null, share: null, hostName: '', askName: !profile.name, makeOwn: false, filmOpen: -1,
     cardNote: null,
     taste: newTaste(),
+    find: newFind(),
   });
   if (location.hash && !keepAddress) history.replaceState(null, '', location.pathname + location.search);
   // Leaving a shared page: back to the site's own address, so a reload does not reopen it.
@@ -680,7 +708,8 @@ function homeScreen() {
     <div class="wrap home">
       <section class="pitch">
         <h1 tabindex="-1">Every subscription. <em>One search.</em></h1>
-        <p class="lede">Tell Movie Buddy your mood, your time and the streaming services you pay for. The agent searches all of them at once and finds three films you can watch tonight, no flicking between apps.</p>
+        <p class="lede">Say or type the film you're after, even if you can't remember its name. Movie Buddy finds it and shows which of your streaming services has it. Or let the agent pick three for you, alone or with friends.</p>
+        ${findBlock()}
         <div class="cta">
           <button type="button" class="button button--primary" data-action="start-solo">Just me</button>
           <button type="button" class="button" data-action="start-group">Watch with friends</button>
@@ -1503,7 +1532,255 @@ function goneScreen() {
     </section>`;
 }
 
+// ---------------------------------------------------------------------------
+// Find a film: one search across your services, typed or spoken
+// ---------------------------------------------------------------------------
+//
+// A title is looked up for free. A description goes to one Muse Ember call
+// (POST /api/find), which names the films it thinks are meant and the kind of
+// film wanted; the Worker checks every name against TMDB. The mic uses the
+// browser's own speech-to-text (Chrome and Safari only, see mic.js): the words
+// land in the box, so a misheard word can be fixed before searching.
+
+const MAX_FIND_CHARS = 300;
+const FIND_EXAMPLES = ['the one where a guy relives the same day', 'a funny heist film under 2 hours', 'something like Knives Out'];
+const micOk = typeof micSupported === 'function' && micSupported(window, navigator);
+const ICON_MIC = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+const ICON_FIND = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>';
+const MIC_ERRORS = {
+  'not-allowed': 'The mic is blocked for this site. Allow it in your browser, or type instead.',
+  'service-not-allowed': 'The mic is blocked for this site. Allow it in your browser, or type instead.',
+  'no-speech': 'Didn\'t catch anything. Press the mic and try again, or type it.',
+  'audio-capture': 'No microphone found. Type it instead.',
+  network: 'Speech-to-text needs a connection. Type it instead.',
+};
+
+function findStatus() {
+  if (state.find.listening) return 'Listening… say the film, or what you remember of it.';
+  return state.find.micNote || '';
+}
+
+function findBlock() {
+  const f = state.find;
+  const chosen = myServices();
+  const names = chosen.map((id) => (services.find((s) => s.id === id) || {}).label).filter(Boolean);
+  const mic = micOk
+    ? `<button type="button" class="find-mic${f.listening ? ' is-listening' : ''}" data-action="find-mic" aria-pressed="${f.listening}" aria-label="${f.listening ? 'Stop listening' : 'Say it instead of typing'}">${ICON_MIC}</button>`
+    : '';
+  const examples = state.screen === 'home'
+    ? `<div class="find-examples"><span class="small muted">Try</span>${FIND_EXAMPLES.map((e, i) => `<button type="button" class="chip chip--sm" data-action="find-example" data-id="${i}">${esc(e)}</button>`).join('')}</div>`
+    : '';
+  const picker = f.pickServices
+    ? `<div class="chips find-services" role="group" aria-label="Your streaming services">${services.map((s) => {
+      const on = chosen.includes(s.id);
+      return `<button type="button" class="chip chip--sm" aria-pressed="${on}" data-action="find-toggle-service" data-id="${s.id}">${on ? ICON_CHECK : ''}${esc(s.label)}</button>`;
+    }).join('')}</div>`
+    : '';
+  const example = 'the one where a guy relives the same day';
+  return `
+    <form id="find-form" class="find" role="search" novalidate>
+      <label class="find-label" for="find-input">Find a film on your services</label>
+      <div class="find-bar">
+        <input id="find-input" class="text-input find-input" type="search" maxlength="${MAX_FIND_CHARS}" autocomplete="off" enterkeyhint="search"
+          placeholder="${esc(`${micOk ? 'Type or say it' : 'Name it or describe it'}: “${example}”`)}" value="${esc(f.text)}">
+        ${mic}
+        <button type="submit" class="button button--primary find-go" aria-label="Find"${f.loading ? ' disabled' : ''}>${ICON_FIND}<span>Find</span></button>
+      </div>
+      <p class="small find-status" id="find-status" role="status">${esc(findStatus())}</p>
+      ${examples}
+      <div class="find-options small">
+        <span class="muted">${names.length ? `Your services: ${esc(listNames(names))}` : 'Add your services to see which films are included for you.'}</span>
+        <button type="button" class="link-button find-link" data-action="find-services" aria-expanded="${f.pickServices}">${names.length ? 'Change' : 'Choose services'}</button>
+        <label class="check find-kids"><input type="checkbox" id="find-kids" data-action="find-kids"${f.kids ? ' checked' : ''}><span>Kids watching</span></label>
+      </div>
+      ${picker}
+      ${micOk ? '<p class="small muted find-privacy">The mic uses your browser\'s speech-to-text (Google\'s in Chrome, Apple\'s in Safari). Movie Buddy only receives the words.</p>' : ''}
+    </form>`;
+}
+
+// One film found, with where it streams: your services first.
+function findCard(c) {
+  const where = c.where || { mine: [], others: [], rentOrBuy: [], url: '' };
+  const mine = where.mine.map((m) => m.name);
+  let line = 'Not streaming in the US right now.';
+  let button = '';
+  if (mine.length) {
+    line = `<strong>On your ${esc(listNames(mine))}</strong>`;
+    button = `Watch on ${mine[0]}`;
+  } else if (where.others.length) {
+    line = `${myServices().length ? 'Not on your services. ' : ''}Included with ${esc(listNames(where.others))}.`;
+    button = 'Where to watch';
+  } else if (where.rentOrBuy.length) {
+    line = `Rent or buy on ${esc(listNames(where.rentOrBuy))}.`;
+    button = 'Where to watch';
+  }
+  const art = c.backdrop
+    ? `<img class="rec-art" src="${esc(c.backdrop)}" alt="" width="780" height="439" data-fallback="">`
+    : '<div class="rec-art poster-blank" aria-hidden="true"></div>';
+  return `
+      <article class="rec find-card${mine.length ? ' find-card--yours' : ''}">
+        ${art}
+        <div class="rec-body">
+          <h2>${esc(c.title)}</h2>
+          <span class="small muted">${esc([c.meta, c.certification].filter(Boolean).join(' · '))}</span>
+          ${tonesLine(c)}
+          ${c.why ? `<p class="why">${ICON_FIND}<span>Matches: ${esc(c.why)}</span></p>` : ''}
+          ${c.overview ? `<p class="small muted rec-note">${esc(c.overview)}</p>` : ''}
+          <p class="find-where">${line}</p>
+          ${where.url && button ? `<div class="rec-actions"><a class="button ${mine.length ? 'button--primary' : 'button--ghost'} button--sm" href="${esc(where.url)}" target="_blank" rel="noopener">${esc(button)}</a></div>` : ''}
+        </div>
+      </article>`;
+}
+
+function findScreen() {
+  const f = state.find;
+  const r = f.result;
+  let body = '';
+  if (f.loading) {
+    body = `
+      <div class="find-busy" aria-busy="true">
+        <p class="muted" style="margin:0" role="status">Looking across ${myServices().length ? 'your' : 'every'} streaming service…</p>
+        <div id="human-check" style="display:flex;justify-content:center"></div>
+      </div>`;
+  } else if (r) {
+    const guesses = r.guesses || [];
+    const matches = r.matches || [];
+    const parts = [];
+    if (guesses.length) {
+      const head = r.byTitle ? (guesses.length > 1 ? 'Films with that title' : 'Found it') : 'Could it be…?';
+      parts.push(`<h2 class="find-head">${head}</h2><div class="recs">${guesses.map(findCard).join('')}</div>`);
+    }
+    if (matches.length) {
+      const head = r.like ? `Films like ${esc(r.like)}` : 'Films like that';
+      parts.push(`<h2 class="find-head">${head}${myServices().length ? ' on your services' : ''}</h2><div class="recs">${matches.map(findCard).join('')}</div>`);
+    }
+    if (!parts.length) parts.push('<p class="muted" style="margin:0">Nothing matched. Try other words: an actor, a year, or a scene you remember.</p>');
+    const cost = r.byTitle
+      ? 'Found by title on TMDB: no Muse Ember call.'
+      : r.cost && r.cost.calls
+        ? `This search: 1 Muse Ember call, ${r.cost.tokens.toLocaleString('en-US')} tokens, about <strong>${money(r.cost.usd)}</strong>.`
+        : 'Muse Ember was unavailable, so this used TMDB\'s own search.';
+    body = `${parts.join('')}<p class="cost small muted">${cost}</p>`;
+  }
+  return `
+    <section class="screen screen--results find-page">
+      <h1 class="title title--small" tabindex="-1">Find a film</h1>
+      ${findBlock()}
+      ${f.error ? `<p class="notice" role="alert">${esc(f.error)}</p>` : ''}
+      ${body}
+    </section>`;
+}
+
+function wireFindForm() {
+  const form = document.getElementById('find-form');
+  if (!form) return;
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    runFind(document.getElementById('find-input').value);
+  });
+  document.getElementById('find-input').addEventListener('input', (event) => {
+    state.find.text = event.target.value;
+    if (state.find.micNote) { state.find.micNote = ''; setMicUi(); }
+  });
+}
+
+const FIND_ERRORS = {
+  limit: 'You\'ve used today\'s searches. They come back tomorrow; finding a film by its title still works.',
+  busy: 'Movie Buddy has reached today\'s shared search limit. Finding a film by its title still works.',
+  budget: 'Movie Buddy has used its Muse Ember budget. Finding a film by its title still works.',
+  'human-check': 'We could not confirm you are a person. Reload the page and try again.',
+  'too-long': `That's too long. Keep it under ${MAX_FIND_CHARS} characters.`,
+};
+
+async function runFind(raw) {
+  const text = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_FIND_CHARS);
+  if (recognizer) recognizer.stop();
+  if (!text) {
+    state.find.micNote = 'Type or say what you\'re looking for first.';
+    setMicUi();
+    const box = document.getElementById('find-input');
+    if (box) box.focus();
+    return;
+  }
+  if (state.find.loading) return;
+  if (sampleMode) { state.notice = 'Finding films needs the live site.'; render(); return; }
+  Object.assign(state.find, { text, loading: true, result: null, error: '', micNote: '', pickServices: false });
+  state.screen = 'find';
+  render();
+  try {
+    const turnstileToken = await humanToken();
+    const { status, data } = await api('/find', { text, services: myServices(), kids: state.find.kids, turnstileToken });
+    if (status === 200) {
+      if (!data.byTitle) humanVerified = true;
+      state.find.result = data;
+    } else {
+      state.find.error = FIND_ERRORS[data.error] || 'Something went wrong. Try again.';
+    }
+  } catch (err) {
+    state.find.error = 'Could not reach Movie Buddy. Check your connection and try again.';
+  }
+  state.find.loading = false;
+  render();
+}
+
+// The mic: the browser's speech-to-text fills the box as you speak. Press
+// again to stop; it also stops by itself after a pause. Nothing is searched
+// until Find is pressed, so a misheard word can be fixed first.
+let recognizer = null;
+
+function setMicUi() {
+  const button = app.querySelector('[data-action="find-mic"]');
+  if (button) {
+    button.setAttribute('aria-pressed', String(state.find.listening));
+    button.setAttribute('aria-label', state.find.listening ? 'Stop listening' : 'Say it instead of typing');
+    button.classList.toggle('is-listening', state.find.listening);
+  }
+  const status = document.getElementById('find-status');
+  if (status) status.textContent = findStatus();
+}
+
+function toggleMic() {
+  if (recognizer) { recognizer.stop(); return; }
+  const Speech = speechApi(window);
+  if (!micOk || !Speech) return;
+  const rec = new Speech();
+  rec.lang = 'en-US';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+  rec.onresult = (event) => {
+    const words = [...event.results].map((r) => r[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
+    state.find.text = words.slice(0, MAX_FIND_CHARS);
+    const box = document.getElementById('find-input');
+    if (box) box.value = state.find.text;
+  };
+  rec.onerror = (event) => {
+    state.find.micNote = event.error === 'aborted' ? '' : (MIC_ERRORS[event.error] || 'The mic stopped. Type it instead.');
+  };
+  rec.onend = () => {
+    recognizer = null;
+    state.find.listening = false;
+    if (!state.find.micNote && state.find.text) state.find.micNote = 'Check the words, then press Find.';
+    setMicUi();
+    const box = document.getElementById('find-input');
+    if (box) box.focus();
+  };
+  recognizer = rec;
+  state.find.listening = true;
+  state.find.micNote = '';
+  setMicUi();
+  try {
+    rec.start();
+  } catch (err) {
+    recognizer = null;
+    state.find.listening = false;
+    state.find.micNote = 'The mic could not start. Type it instead.';
+    setMicUi();
+  }
+}
+
 const SCREENS = {
+  find: findScreen,
   home: homeScreen, name: nameScreen, mood: moodScreen, genres: genresScreen, time: timeScreen, services: servicesScreen,
   kids: kidsScreen, rate: rateScreen, shared: sharedScreen, lobby: lobbyScreen, loading: loadingScreen, deck: deckScreen, reason: reasonScreen,
   results: resultsScreen, tonight: tonightScreen, usage: usageScreen, gone: goneScreen,
@@ -1530,6 +1807,7 @@ function render(options) {
 
   if (state.screen === 'deck') wireCard();
   if (state.screen === 'name') wireNameForm();
+  if (state.screen === 'home' || state.screen === 'find') wireFindForm();
   // Move focus to the new screen's heading so keyboard and screen-reader
   // users land in the right place. Skipped for in-place updates.
   if (!quiet) {
@@ -1894,7 +2172,30 @@ const ACTIONS = {
     const n = Number(id);
     const list = state.answers.services;
     state.answers.services = list.includes(n) ? list.filter((x) => x !== n) : list.concat(n);
+    saveServices(state.answers.services);
     render({ focus: false });
+  },
+  // Find a film
+  'find-example'(i) { runFind(FIND_EXAMPLES[Number(i)] || ''); },
+  'find-mic'() { toggleMic(); },
+  'find-services'() {
+    state.find.pickServices = !state.find.pickServices;
+    render({ focus: false });
+    const target = app.querySelector(state.find.pickServices ? '[data-action="find-toggle-service"]' : '[data-action="find-services"]');
+    if (target) target.focus();
+  },
+  'find-toggle-service'(id) {
+    const n = Number(id);
+    const list = myServices();
+    saveServices(list.includes(n) ? list.filter((x) => x !== n) : list.concat(n));
+    state.answers.services = myServices();
+    render({ focus: false });
+    const again = app.querySelector(`[data-action="find-toggle-service"][data-id="${CSS.escape(String(id))}"]`);
+    if (again) again.focus();
+  },
+  'find-kids'() {
+    const box = document.getElementById('find-kids');
+    state.find.kids = !!(box && box.checked);
   },
   'new-round': newRound,
   async 'share-three'() {
