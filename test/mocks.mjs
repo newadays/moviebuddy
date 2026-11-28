@@ -64,7 +64,7 @@ export const mock = { ember: 'good', discoverCount: 20, turnstileOk: true, runti
 // for thrillers.
 function findReply(body) {
   const brief = JSON.parse(body.messages[1].content);
-  const wants = { genres: ['thriller'], moods: ['gripped'], tones: ['tense'], year_from: 0, year_to: 0, max_minutes: 0, like_title: '' };
+  const wants = { genres: ['thriller'], moods: ['gripped'], tones: ['tense'], keywords: [], year_from: 0, year_to: 0, max_minutes: 0, like_title: '' };
   const answer = (mock.find && mock.find(brief)) || {
     titles: [{ title: 'Film 102', year: 2019, why: 'heist that goes wrong' }, { title: 'A Film That Does Not Exist', year: 2021, why: 'made up' }],
     wants,
@@ -151,6 +151,10 @@ export function installFetchMock() {
         if (/^twins$/i.test(query)) return ok({ results: [{ ...movie(801), title: 'Twins', release_date: '1988-12-09' }, { ...movie(802), title: 'Twins', release_date: '2024-03-01' }] });
         const n = query.match(/film (\d+)/i);
         return ok({ results: n ? [movie(Number(n[1])), movie(Number(n[1]) + 1)] : [] });
+      }
+      // Keyword search: "heist" is TMDB keyword 10051; nothing else is known.
+      if (url.pathname === '/3/search/keyword') {
+        return ok({ results: /heist/i.test(url.searchParams.get('query') || '') ? [{ id: 10051, name: 'heist' }] : [] });
       }
       const recs = url.pathname.match(/^\/3\/movie\/(\d+)\/recommendations$/);
       if (recs) return ok({ results: Array.from({ length: 20 }, (_, i) => movie(700 + i)) });

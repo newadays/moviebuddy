@@ -1651,8 +1651,10 @@ function findScreen() {
       parts.push(`<h2 class="find-head">${head}</h2><div class="recs">${guesses.map(findCard).join('')}</div>`);
     }
     if (matches.length) {
-      const head = r.like ? `Films like ${esc(r.like)}` : 'Films like that';
-      parts.push(`<h2 class="find-head">${head}${myServices().length ? ' on your services' : ''}</h2><div class="recs">${matches.map(findCard).join('')}</div>`);
+      // The one film found isn't on your services: these are similar ones that are.
+      const head = r.notYours ? `${esc(r.like)} isn't on your services. Similar films you have`
+        : `${r.like ? `Films like ${esc(r.like)}` : 'Films like that'}${myServices().length ? ' on your services' : ''}`;
+      parts.push(`<h2 class="find-head">${head}</h2><div class="recs">${matches.map(findCard).join('')}</div>`);
     }
     if (!parts.length) parts.push('<p class="muted" style="margin:0">Nothing matched. Try other words: an actor, a year, or a scene you remember.</p>');
     const cost = r.byTitle

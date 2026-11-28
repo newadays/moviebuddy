@@ -2186,6 +2186,7 @@ const FIND_SYSTEM = [
   'and "why": at most 8 words naming the detail that matches what they said.',
   'Name only films you are sure exist. If they describe a kind of film rather than one they have in mind, give an empty list.',
   'wants: what kind of film they are after, from their words only: genres, moods and tones from the lists,',
+  'up to 3 plot keywords (short, plain words such as "heist", "time loop", "zombies", "road trip"),',
   'the earliest and latest release year, the longest runtime in minutes, and like_title if they name a film it should be like.',
   'Use 0, an empty list or an empty string for anything they did not say.',
 ].join(' ');
@@ -2211,11 +2212,12 @@ const FIND_SCHEMA = {
       wants: {
         type: 'object',
         additionalProperties: false,
-        required: ['genres', 'moods', 'tones', 'year_from', 'year_to', 'max_minutes', 'like_title'],
+        required: ['genres', 'moods', 'tones', 'keywords', 'year_from', 'year_to', 'max_minutes', 'like_title'],
         properties: {
           genres: { type: 'array', items: { type: 'string', enum: Object.keys(GENRE_IDS) } },
           moods: { type: 'array', items: { type: 'string', enum: MOODS } },
           tones: { type: 'array', items: { type: 'string', enum: TONES } },
+          keywords: { type: 'array', items: { type: 'string' }, description: 'up to 3 plot words, such as "heist"' },
           year_from: zeroIfUnsaid('earliest release year'),
           year_to: zeroIfUnsaid('latest release year'),
           max_minutes: zeroIfUnsaid('longest runtime in minutes'),
@@ -2301,45 +2303,77 @@ function cleanWants(raw) {
     genres: pick(w.genres, Object.keys(GENRE_IDS), MAX_GENRES),
     moods: pick(w.moods, MOODS, 2),
     tones: pick(w.tones, TONES, 4),
+    keywords: [...new Set((Array.isArray(w.keywords) ? w.keywords : []).map((k) => String(k).toLowerCase().replace(/[^a-z0-9' -]/g, '').trim()))]
+      .filter((k) => k.length >= 3 && k.length <= 30).slice(0, 3),
     yearFrom: year(w.year_from),
     yearTo: year(w.year_to),
     maxMinutes: Number.isInteger(w.max_minutes) && w.max_minutes >= 60 && w.max_minutes <= 400 ? w.max_minutes : 0,
     likeTitle: String(w.like_title || '').trim().slice(0, 100),
   };
 }
-const saysSomething = (w) => !!(w.genres.length || w.moods.length || w.tones.length || w.yearFrom || w.yearTo || w.maxMinutes || w.likeTitle);
+const saysSomething = (w) => !!(w.genres.length || w.moods.length || w.tones.length || w.keywords.length || w.yearFrom || w.yearTo || w.maxMinutes || w.likeTitle);
+
+// TMDB keyword ids for the plot words Ember picked out ("heist", "time loop").
+async function keywordIds(env, words) {
+  const found = await Promise.all(words.map((word) => tmdb(env, '/search/keyword', { query: word }, 86400).catch(() => null)));
+  return [...new Set(found.map((data, i) => {
+    const results = (data && data.results) || [];
+    const exact = results.find((k) => normTitle(k.name) === normTitle(words[i]));
+    return (exact || results[0] || {}).id;
+  }).filter(Boolean))];
+}
 
 // "Films like that": TMDB's search on the person's services with what they
-// asked for, plus TMDB's recommendations for a film they named, ranked by how
-// well each film's catalog tags match the moods and tones asked for.
-async function filmsLike(env, wants, rules, exclude) {
-  const params = ageFilter({ include_adult: 'false', include_video: 'false', language: 'en-US', sort_by: 'popularity.desc', 'vote_count.gte': 100 }, rules);
-  if (wants.genres.length) params.with_genres = wants.genres.map((g) => GENRE_IDS[g]).join('|');
-  if (wants.yearFrom) params['primary_release_date.gte'] = `${wants.yearFrom}-01-01`;
-  if (wants.yearTo) params['primary_release_date.lte'] = `${wants.yearTo}-12-31`;
-  if (wants.maxMinutes) params['with_runtime.lte'] = wants.maxMinutes;
+// asked for, plus TMDB's recommendations for a film named, ranked by how well
+// each film's catalog tags match the moods and tones asked for.
+//
+// Strictest first: every genre named together with a plot keyword (a funny
+// heist film is comedy AND crime, about a heist). Only when that finds too
+// few does it loosen: any of the genres, then genres without the keyword.
+// Films from a stricter search rank above those from a looser one.
+async function filmsLike(env, wants, rules, exclude, like) {
+  const base = ageFilter({ include_adult: 'false', include_video: 'false', language: 'en-US', sort_by: 'popularity.desc', 'vote_count.gte': 100, page: 1 }, rules);
+  if (wants.yearFrom) base['primary_release_date.gte'] = `${wants.yearFrom}-01-01`;
+  if (wants.yearTo) base['primary_release_date.lte'] = `${wants.yearTo}-12-31`;
+  if (wants.maxMinutes) base['with_runtime.lte'] = wants.maxMinutes;
   if (rules.services.length) {
-    params.with_watch_providers = rules.services.join('|');
-    params.watch_region = REGION;
-    params.with_watch_monetization_types = 'flatrate';
+    base.with_watch_providers = rules.services.join('|');
+    base.watch_region = REGION;
+    base.with_watch_monetization_types = 'flatrate';
   }
-  const like = wants.likeTitle ? (await filmsTitled(env, wants.likeTitle, 0))[0] : null;
-  const [first, second, recs] = await Promise.all([
-    tmdb(env, '/discover/movie', { ...params, page: 1 }, 3600).catch(() => null),
-    tmdb(env, '/discover/movie', { ...params, page: 2 }, 3600).catch(() => null),
+  const genres = wants.genres.map((g) => GENRE_IDS[g]);
+  const [keywords, recs] = await Promise.all([
+    keywordIds(env, wants.keywords || []),
     like ? tmdb(env, `/movie/${like.id}/recommendations`, { language: 'en-US', page: 1 }, 3600).catch(() => null) : null,
   ]);
+  const tries = [];
+  const plan = (withGenres, withKeywords) => {
+    // Never an unfiltered search when something was asked for.
+    if (!withGenres && !withKeywords && (genres.length || keywords.length)) return;
+    const params = { ...base, ...(withGenres ? { with_genres: withGenres } : {}), ...(withKeywords ? { with_keywords: withKeywords } : {}) };
+    if (!tries.some((t) => JSON.stringify(t) === JSON.stringify(params))) tries.push(params);
+  };
+  plan(genres.join(','), keywords.join('|'));
+  plan(genres.join('|'), keywords.join('|'));
+  plan(genres.join(','), '');
+  plan(genres.join('|'), '');
+
   const skip = new Set([...exclude, ...(like ? [String(like.id)] : [])]);
   const found = new Map();
   const add = (results, bonus) => (results || []).forEach((m) => {
     if (!m.poster_path || skip.has(String(m.id)) || found.has(m.id)) return;
     const fit = tagMatch(m.id, wants);
-    found.set(m.id, { id: m.id, fromLike: bonus > 0, score: (fit === null ? 0.4 : fit) + bonus + Math.log10(1 + (m.vote_count || 0)) * 0.05 });
+    found.set(m.id, { id: m.id, score: (fit === null ? 0.4 : fit) + bonus + Math.log10(1 + (m.vote_count || 0)) * 0.05 });
   });
-  add(recs && recs.results, 0.3);
-  add(first && first.results, 0);
-  add(second && second.results, 0);
-  return { like, ranked: [...found.values()].sort((a, b) => b.score - a.score) };
+  add(recs && recs.results, 0.4);
+  let searched = 0;
+  for (let i = 0; i < tries.length && searched < FIND_CANDIDATES; i += 1) {
+    const data = await tmdb(env, '/discover/movie', tries[i], 3600).catch(() => null);
+    const results = (data && data.results) || [];
+    searched += results.length;
+    add(results, 0.3 - i * 0.1);
+  }
+  return [...found.values()].sort((a, b) => b.score - a.score);
 }
 
 async function handleFind(request, env) {
@@ -2393,8 +2427,7 @@ async function handleFind(request, env) {
   }
 
   // 3. Only films TMDB knows reach the page.
-  let guesses = [];
-  let matches = [];
+  const guesses = [];
   let invented = 0;
   let wants = cleanWants(null);
   if (answer) {
@@ -2411,24 +2444,39 @@ async function handleFind(request, env) {
     });
     wants = cleanWants(answer.wants);
   }
+  const guessCards = await findCards(env, guesses, services);
+  const guessesOut = guessCards.map(({ f, d }) => findCard(d, services, { why: f.why }));
+
+  // 4. More films, only when they help:
+  //    - nothing named: films like what was described, on the person's services;
+  //    - one film named, not on their services: similar films that are.
+  //    Two or more named, or the one found is theirs: nothing more.
   let like = null;
-  if (guesses.length < 2 && (answer ? saysSomething(wants) : true)) {
-    if (answer) {
-      const found = await filmsLike(env, wants, rules, guesses.map((g) => String(g.id)));
-      like = found.like;
-      matches = found.ranked.slice(0, FIND_CANDIDATES);
-    } else {
-      // Ember is down: TMDB's own search on the words still finds something.
-      const data = await tmdb(env, '/search/movie', { query: text.slice(0, 100), include_adult: 'false', language: 'en-US' }, 3600).catch(() => null);
-      matches = ((data && data.results) || []).filter((m) => m.poster_path).slice(0, FIND_CANDIDATES).map((m) => ({ id: m.id }));
-    }
+  let notYours = false;
+  let more = [];
+  if (!answer) {
+    // Ember is down: TMDB's own search on the words still finds something.
+    const data = await tmdb(env, '/search/movie', { query: text.slice(0, 100), include_adult: 'false', language: 'en-US' }, 3600).catch(() => null);
+    more = ((data && data.results) || []).filter((m) => m.poster_path).slice(0, FIND_CANDIDATES).map((m) => ({ id: m.id }));
+  } else if (!guessesOut.length && saysSomething(wants)) {
+    like = wants.likeTitle ? (await filmsTitled(env, wants.likeTitle, 0))[0] || null : null;
+    more = (await filmsLike(env, wants, rules, [], like)).slice(0, FIND_CANDIDATES);
+  } else if (guessesOut.length === 1 && services.length && !guessesOut[0].where.mine.length) {
+    const top = guessCards[0].d;
+    const t = tagsFor(top.id);
+    const similar = {
+      ...cleanWants(null),
+      genres: (top.genres || []).map((g) => g.name.toLowerCase()).filter((g) => GENRE_IDS[g]).slice(0, 2),
+      moods: t ? MOODS.filter((m) => t.moods[m] >= 2) : [],
+      tones: t ? t.tones : [],
+    };
+    like = { id: top.id, title: top.title };
+    notYours = true;
+    more = (await filmsLike(env, similar, rules, [String(top.id)], like)).slice(0, FIND_CANDIDATES);
   }
 
-  // 4. Details, where to watch, and the rules: kids get G or PG, and films
-  // offered as "like that" must be on the person's services.
-  const [guessCards, matchCards] = await Promise.all([findCards(env, guesses, services), findCards(env, matches, services)]);
-  const guessesOut = guessCards.map(({ f, d }) => findCard(d, services, { why: f.why }));
-  const matchesOut = matchCards
+  // Kids get G or PG, and these extra films must be on the person's services.
+  const matchesOut = (await findCards(env, more, services))
     .filter(({ d }) => !rules.kids || ['G', 'PG'].includes(usCertificate(d)))
     .map(({ d }) => findCard(d, services))
     .filter((c) => !services.length || c.where.mine.length)
@@ -2454,6 +2502,7 @@ async function handleFind(request, env) {
     guesses: guessesOut,
     matches: matchesOut,
     like: like ? like.title : '',
+    notYours, // the one film found is not on their services: these are similar ones that are
     findsLeft: Math.max(0, perDay - record.finds),
     cost: { usd: trace.costUsd, tokens: trace.tokens, calls: trace.calls },
   });
