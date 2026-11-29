@@ -80,6 +80,9 @@ body {
     radial-gradient(1100px 620px at 80% -10%, var(--mb-glow), transparent 62%),
     linear-gradient(180deg, var(--mb-ground-raised) 0, var(--mb-ground) 520px);
   background-color: var(--mb-ground);
+  /* Drawn once at the top. Repeating, it started again every screen-height
+     down the page, as a red band behind the lower sections. */
+  background-repeat: no-repeat;
 }
 
 h1, h2 { font-family: var(--mb-font-display); }
