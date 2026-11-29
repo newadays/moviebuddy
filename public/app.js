@@ -1555,9 +1555,30 @@ const MIC_ERRORS = {
   network: 'Speech-to-text needs a connection. Type it instead.',
 };
 
+// What the mic panel says at each step, so people know what to do next.
+const MIC_STEPS = {
+  starting: 'Starting the mic… allow it if your browser asks.',
+  ready: 'Speak now: say the title, or describe what you remember.',
+  hearing: 'Hearing you…',
+  quiet: 'Nothing yet. Speak a little louder, or move closer to the mic.',
+  done: 'Got it. Searching…',
+};
+
 function findStatus() {
-  if (state.find.listening) return 'Listening… say the film, or what you remember of it.';
+  if (state.find.listening) return '';
   return state.find.micNote || '';
+}
+
+// Shown while the mic listens: a live trace of the signal and the next step.
+function micPanel() {
+  const on = state.find.listening;
+  return `
+      <div class="find-listen" id="find-listen"${on ? '' : ' hidden'}>
+        <div class="find-listen-head small"><span class="find-listen-dot" aria-hidden="true"></span><span>Mic</span><span class="find-listen-tag" id="find-listen-tag">${esc(micTag())}</span></div>
+        <canvas class="find-scope" id="find-scope" aria-hidden="true"></canvas>
+        <p class="find-step" id="find-step" role="status">${esc(on ? MIC_STEPS[mic.step] || '' : '')}</p>
+        <button type="button" class="link-button find-link" data-action="find-mic">${esc(mic.words ? 'Done, search now' : 'Stop listening')}</button>
+      </div>`;
 }
 
 function findBlock() {
@@ -1586,6 +1607,7 @@ function findBlock() {
         ${mic}
         <button type="submit" class="button button--primary find-go" aria-label="Find"${f.loading ? ' disabled' : ''}>${ICON_FIND}<span>Find</span></button>
       </div>
+      ${micOk ? micPanel() : ''}
       <p class="small find-status" id="find-status" role="status">${esc(findStatus())}</p>
       ${examples}
       <div class="find-options small">
@@ -1696,7 +1718,7 @@ const FIND_ERRORS = {
 
 async function runFind(raw) {
   const text = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_FIND_CHARS);
-  if (recognizer) recognizer.stop();
+  if (mic.rec) { mic.autoSearch = false; mic.rec.stop(); }
   if (!text) {
     state.find.micNote = 'Type or say what you\'re looking for first.';
     setMicUi();
@@ -1725,60 +1747,240 @@ async function runFind(raw) {
   render();
 }
 
-// The mic: the browser's speech-to-text fills the box as you speak. Press
-// again to stop; it also stops by itself after a pause. Nothing is searched
-// until Find is pressed, so a misheard word can be fixed first.
-let recognizer = null;
+// The mic: the browser's speech-to-text fills the box as you speak, while a
+// trace shows the signal it hears and a line says what to do next. When you
+// stop talking (or press "Done"), it searches by itself; the words stay in
+// the box, so a misheard word can be fixed and searched again.
+const MIC_TRACES = 14; // how many recent traces are drawn over each other
+const MIC_POINTS = 120; // points across one trace
+const MIC_PAUSE_MS = 1600; // this long without new words ends listening
+const MIC_GIVE_UP_MS = 10000; // this long without any words stops the mic
+const MIC_QUIET_MS = 4500; // this long without sound shows a hint
+const mic = {
+  rec: null, step: '', words: '', autoSearch: true,
+  startedAt: 0, lastSound: 0, lastWord: 0,
+  level: 0, target: 0, traces: [], frame: 0,
+  ctx: null, stream: null, analyser: null, buf: null, live: false,
+};
+
+// The label over the trace: the raw signal where the page can read it,
+// otherwise the speech-to-text's own activity.
+function micTag() {
+  return mic.live ? 'live signal' : 'speech activity';
+}
 
 function setMicUi() {
-  const button = app.querySelector('[data-action="find-mic"]');
+  const listening = state.find.listening;
+  const button = app.querySelector('.find-bar [data-action="find-mic"]');
   if (button) {
-    button.setAttribute('aria-pressed', String(state.find.listening));
-    button.setAttribute('aria-label', state.find.listening ? 'Stop listening' : 'Say it instead of typing');
-    button.classList.toggle('is-listening', state.find.listening);
+    button.setAttribute('aria-pressed', String(listening));
+    button.setAttribute('aria-label', listening ? 'Stop listening' : 'Say it instead of typing');
+    button.classList.toggle('is-listening', listening);
+  }
+  const panel = document.getElementById('find-listen');
+  if (panel) {
+    panel.hidden = !listening;
+    const step = document.getElementById('find-step');
+    const text = listening ? MIC_STEPS[mic.step] || '' : '';
+    if (step && step.textContent !== text) step.textContent = text;
+    const tag = document.getElementById('find-listen-tag');
+    if (tag) tag.textContent = micTag();
+    const done = panel.querySelector('[data-action="find-mic"]');
+    if (done) done.textContent = mic.words ? 'Done, search now' : 'Stop listening';
   }
   const status = document.getElementById('find-status');
   if (status) status.textContent = findStatus();
 }
 
+function setMicStep(step) {
+  if (mic.step === step) return;
+  mic.step = step;
+  setMicUi();
+}
+
+// Open the mic a second time to read its signal (desktop browsers only, see
+// micMeterOk in mic.js). If that fails, the trace follows speech events.
+async function startMeter(ctx) {
+  if (!ctx || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    if (!mic.rec || mic.ctx !== ctx) { stream.getTracks().forEach((t) => t.stop()); return; }
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    Object.assign(mic, { stream, analyser, buf: new Float32Array(analyser.fftSize), live: true });
+    setMicUi();
+  } catch (err) {
+    // No second listener: the speech-activity trace carries on.
+  }
+}
+
+function stopMeter() {
+  if (mic.stream) mic.stream.getTracks().forEach((t) => t.stop());
+  if (mic.ctx) mic.ctx.close().catch(() => {});
+  if (mic.frame) cancelAnimationFrame(mic.frame);
+  Object.assign(mic, { ctx: null, stream: null, analyser: null, buf: null, live: false, frame: 0, traces: [], level: 0, target: 0 });
+}
+
+// One frame: read or make a trace, draw the last few over each other (like
+// an oscilloscope's persistence), and move the steps along.
+function drawScope(now) {
+  mic.frame = 0;
+  if (!mic.rec) return;
+  const canvas = document.getElementById('find-scope');
+  let trace;
+  if (mic.analyser) {
+    mic.analyser.getFloatTimeDomainData(mic.buf);
+    if (micLevel(mic.buf) > 0.02) mic.lastSound = now;
+    const gain = 3; // speech rarely swings past a third of full scale
+    trace = micTrace(mic.buf, MIC_POINTS).map((v) => Math.max(-1, Math.min(1, v * gain)));
+  } else {
+    mic.target *= 0.97;
+    mic.level += (mic.target - mic.level) * 0.18;
+    trace = speechTrace(mic.level, now / 1000, MIC_POINTS);
+  }
+  mic.traces.push(trace);
+  if (mic.traces.length > (reducedMotion() ? 1 : MIC_TRACES)) mic.traces.shift();
+  if (canvas) paintScope(canvas, mic.traces);
+  micTick(now);
+  if (mic.rec) mic.frame = requestAnimationFrame(drawScope);
+}
+
+function reducedMotion() {
+  return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function paintScope(canvas, traces) {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext('2d');
+  const css = getComputedStyle(canvas);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  // The grid: eight columns, four rows, and a stronger centre line.
+  g.strokeStyle = css.getPropertyValue('--line').trim() || 'rgba(255,255,255,0.1)';
+  g.lineWidth = 1;
+  g.globalAlpha = 1;
+  g.beginPath();
+  for (let i = 1; i < 8; i += 1) { const x = Math.round((w * i) / 8) + 0.5; g.moveTo(x, 0); g.lineTo(x, h); }
+  for (let i = 1; i < 4; i += 1) { const y = Math.round((h * i) / 4) + 0.5; g.moveTo(0, y); g.lineTo(w, y); }
+  g.stroke();
+  // The traces, oldest faintest.
+  g.strokeStyle = css.getPropertyValue('--accent').trim() || '#E5182B';
+  g.lineWidth = 1.25;
+  g.lineJoin = 'round';
+  const mid = h / 2;
+  const reach = h * 0.44;
+  traces.forEach((trace, n) => {
+    g.globalAlpha = traces.length === 1 ? 0.9 : 0.12 + 0.68 * (n / (traces.length - 1)) ** 2;
+    g.beginPath();
+    trace.forEach((v, i) => {
+      const x = (i / (trace.length - 1)) * w;
+      const y = mid - v * reach;
+      if (i) g.lineTo(x, y); else g.moveTo(x, y);
+    });
+    g.stroke();
+  });
+  g.globalAlpha = 1;
+}
+
+// Move the steps along, and end listening when the talking is over.
+function micTick(now) {
+  if (!mic.rec || mic.step === 'starting') return;
+  if (mic.words && now - mic.lastWord > MIC_PAUSE_MS) { mic.rec.stop(); return; }
+  if (!mic.words && now - mic.startedAt > MIC_GIVE_UP_MS) {
+    state.find.micNote = MIC_ERRORS['no-speech'];
+    mic.rec.abort();
+    return;
+  }
+  if (mic.words || now - mic.lastSound < 600) setMicStep('hearing');
+  else if (now - Math.max(mic.startedAt, mic.lastSound) > MIC_QUIET_MS) setMicStep('quiet');
+  else setMicStep('ready');
+}
+
 function toggleMic() {
-  if (recognizer) { recognizer.stop(); return; }
+  if (mic.rec) { mic.rec.stop(); return; } // with words, ending searches them
   const Speech = speechApi(window);
   if (!micOk || !Speech) return;
+  // Put the phone keyboard away: the words are coming by voice.
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   const rec = new Speech();
   rec.lang = 'en-US';
   rec.interimResults = true;
   rec.continuous = false;
   rec.maxAlternatives = 1;
+  const listening = () => {
+    if (mic.rec !== rec || mic.step !== 'starting') return;
+    mic.startedAt = performance.now();
+    setMicStep('ready');
+  };
+  rec.onstart = listening;
+  rec.onaudiostart = listening;
+  const sound = () => { mic.lastSound = performance.now(); mic.target = Math.max(mic.target, 0.7); };
+  rec.onsoundstart = sound;
+  rec.onspeechstart = sound;
+  rec.onspeechend = () => { mic.target = 0.15; };
   rec.onresult = (event) => {
+    if (mic.rec !== rec) return;
+    listening();
     const words = [...event.results].map((r) => r[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
-    state.find.text = words.slice(0, MAX_FIND_CHARS);
+    if (!words) return;
+    mic.words = words.slice(0, MAX_FIND_CHARS);
+    mic.lastWord = performance.now();
+    mic.lastSound = mic.lastWord;
+    mic.target = 1;
+    state.find.text = mic.words;
     const box = document.getElementById('find-input');
     if (box) box.value = state.find.text;
+    setMicUi();
   };
   rec.onerror = (event) => {
-    state.find.micNote = event.error === 'aborted' ? '' : (MIC_ERRORS[event.error] || 'The mic stopped. Type it instead.');
+    if (event.error === 'aborted') return;
+    if (event.error === 'no-speech' && mic.words) return;
+    state.find.micNote = MIC_ERRORS[event.error] || 'The mic stopped. Type it instead.';
   };
   rec.onend = () => {
-    recognizer = null;
+    if (mic.rec !== rec) return;
+    const { words, autoSearch } = mic;
+    mic.rec = null;
+    stopMeter();
     state.find.listening = false;
-    if (!state.find.micNote && state.find.text) state.find.micNote = 'Check the words, then press Find.';
+    if (words && autoSearch && !state.find.loading) {
+      mic.step = 'done';
+      state.find.micNote = '';
+      runFind(words);
+      return;
+    }
+    mic.step = '';
     setMicUi();
-    const box = document.getElementById('find-input');
-    if (box) box.focus();
   };
-  recognizer = rec;
+  stopMeter();
+  const AudioContextType = window.AudioContext || window.webkitAudioContext;
+  // Made here, in the press itself, so Safari lets it play.
+  const ctx = AudioContextType && micMeterOk(navigator) ? new AudioContextType() : null;
+  Object.assign(mic, { rec, step: 'starting', words: '', autoSearch: true, startedAt: performance.now(), lastSound: 0, lastWord: 0, ctx });
   state.find.listening = true;
   state.find.micNote = '';
   setMicUi();
   try {
     rec.start();
   } catch (err) {
-    recognizer = null;
+    mic.rec = null;
+    stopMeter();
     state.find.listening = false;
     state.find.micNote = 'The mic could not start. Type it instead.';
     setMicUi();
+    return;
   }
+  startMeter(ctx);
+  mic.frame = requestAnimationFrame(drawScope);
 }
 
 const SCREENS = {

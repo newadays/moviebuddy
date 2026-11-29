@@ -970,6 +970,23 @@ textarea { font-size: 16px; resize: vertical; }
 @keyframes mb-listen { 50% { box-shadow: 0 0 0 6px var(--mb-glow); } }
 .find-go { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: var(--mb-control-h); padding: 0 22px; }
 .find-status { margin: 0; min-height: 20px; color: var(--soft); }
+.find-listen {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 14px;
+  background: var(--fill);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.find-listen[hidden] { display: none; }
+.find-listen-head { display: flex; align-items: center; gap: 8px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.02em; }
+.find-listen-tag { margin-left: auto; }
+.find-listen-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: mb-blink 1s steps(2, start) infinite; }
+@keyframes mb-blink { to { visibility: hidden; } }
+.find-scope { display: block; width: 100%; height: 104px; border-bottom: 1px solid var(--line); border-left: 1px solid var(--line); }
+.find-step { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.35; }
+.find-listen .find-link { align-self: flex-start; }
 .find-status:empty { display: none; }
 .find-examples { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .find-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
@@ -990,6 +1007,7 @@ textarea { font-size: 16px; resize: vertical; }
 }
 @media (prefers-reduced-motion: reduce) {
   .find-mic.is-listening { animation: none; }
+  .find-listen-dot { animation: none; }
 }
 
 /* ---------- Usage ---------- */

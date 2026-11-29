@@ -33,3 +33,53 @@ function micBrowser(nav) {
 function micSupported(win, nav) {
   return !!speechApi(win) && micBrowser(nav);
 }
+
+// While it listens, the page draws the mic's signal so people can see they
+// are being heard. Can it read the raw signal? On phones and tablets the mic
+// serves one listener at a time, so opening it a second time can cut off the
+// speech-to-text; there the trace follows the speech-to-text's own events
+// (sound started, words heard) instead.
+function micMeterOk(nav) {
+  const ua = String((nav && nav.userAgent) || '');
+  if (/iPhone|iPad|iPod|Android|Mobi/.test(ua)) return false;
+  if (/Macintosh/.test(ua) && nav.maxTouchPoints > 1) return false; // an iPad asking for the desktop site
+  return true;
+}
+
+// Squeeze a buffer of mic samples down to `points` values, keeping each
+// slice's biggest swing so the peaks of speech still show.
+function micTrace(samples, points) {
+  const out = new Array(points).fill(0);
+  const size = samples.length / points;
+  for (let i = 0; i < points; i += 1) {
+    let peak = 0;
+    for (let j = Math.floor(i * size); j < Math.floor((i + 1) * size); j += 1) {
+      if (Math.abs(samples[j]) > Math.abs(peak)) peak = samples[j];
+    }
+    out[i] = Math.max(-1, Math.min(1, peak));
+  }
+  return out;
+}
+
+// How loud a buffer of samples is, 0 to 1 (root mean square).
+function micLevel(samples) {
+  let sum = 0;
+  for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i];
+  return samples.length ? Math.sqrt(sum / samples.length) : 0;
+}
+
+// A stand-in trace when the raw signal can't be read: a few waves whose
+// height follows `level` (0 to 1), with a little noise so an open mic still
+// looks alive.
+function speechTrace(level, seconds, points, rand = Math.random) {
+  const height = 0.04 + 0.85 * Math.max(0, Math.min(1, level));
+  const out = [];
+  for (let i = 0; i < points; i += 1) {
+    const x = i / points;
+    const wave = 0.55 * Math.sin(2 * Math.PI * (3 * x + seconds * 1.7))
+      + 0.3 * Math.sin(2 * Math.PI * (7.3 * x - seconds * 2.9))
+      + 0.15 * Math.sin(2 * Math.PI * (13.1 * x + seconds * 4.3));
+    out.push(Math.max(-1, Math.min(1, height * wave + (rand() - 0.5) * 0.06)));
+  }
+  return out;
+}

@@ -37,4 +37,37 @@ for (const [name, userAgent, userAgentData, extra, shown] of BROWSERS) {
 assert.equal(page.micSupported({}, { userAgent: BROWSERS[0][1], userAgentData: BROWSERS[0][2] }), false);
 
 console.log('ok   mic: only Chrome and Safari show it; Firefox, Opera, Edge, Brave, Samsung Internet and other iOS browsers do not');
-console.log('\n1 test passed');
+
+// The signal trace: read the raw signal on desktops only; phones and tablets
+// would have to open the mic twice, which can cut off the speech-to-text.
+const meter = (ua, extra = {}) => page.micMeterOk({ userAgent: ua, ...extra });
+assert.equal(meter(BROWSERS[0][1]), true, 'Chrome on macOS reads the signal');
+assert.equal(meter(BROWSERS[1][1]), true, 'Chrome on Windows reads the signal');
+assert.equal(meter(BROWSERS[3][1]), true, 'Safari on macOS reads the signal');
+assert.equal(meter(BROWSERS[2][1]), false, 'Chrome on Android follows speech events');
+assert.equal(meter(BROWSERS[4][1]), false, 'Safari on iPhone follows speech events');
+assert.equal(meter(BROWSERS[3][1], { maxTouchPoints: 5 }), false, 'an iPad asking for the desktop site follows speech events');
+
+// micTrace keeps each slice's biggest swing and stays within -1..1.
+const samples = new Float32Array(1024);
+samples[100] = 0.8; samples[600] = -1.7;
+const trace = page.micTrace(samples, 8);
+assert.equal(trace.length, 8);
+assert.ok(Math.abs(trace[0] - 0.8) < 1e-6);
+assert.equal(trace[4], -1);
+assert.ok(trace.every((v) => v >= -1 && v <= 1));
+assert.equal(page.micLevel(new Float32Array(64)), 0);
+assert.ok(Math.abs(page.micLevel(Float32Array.from({ length: 64 }, () => 0.5)) - 0.5) < 1e-9);
+
+// speechTrace: quiet is nearly flat, speech is tall, and it never leaves -1..1.
+const steady = () => 0.5;
+const span = (t) => Math.max(...t) - Math.min(...t);
+const quiet = page.speechTrace(0, 1.2, 120, steady);
+const loud = page.speechTrace(1, 1.2, 120, steady);
+assert.equal(loud.length, 120);
+assert.ok(span(quiet) < 0.1, 'quiet trace is nearly flat');
+assert.ok(span(loud) > 1, 'speech trace is tall');
+assert.ok(loud.every((v) => v >= -1 && v <= 1));
+console.log('ok   mic trace: raw signal on desktops, speech activity on phones; traces stay in range');
+
+console.log('\n2 tests passed');
