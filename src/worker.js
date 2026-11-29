@@ -2240,6 +2240,9 @@ function normTitle(text) {
     .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^(the|a|an) /, '');
 }
 const yearOf = (m) => Number(String(m.release_date || '').slice(0, 4)) || 0;
+// A film's release date as a number (20240301), 0 when TMDB has none, so
+// "Films like that" can show the newest first.
+const releasedOf = (m) => Number(String(m.release_date || '').replace(/-/g, '').slice(0, 8)) || 0;
 
 // "Heat", "heat 1995", "Heat (1995)": a title and, maybe, a year.
 function titleAndYear(text) {
@@ -2509,8 +2512,9 @@ async function handleFind(request, env) {
   // apps on each card are yours.
   const matchesOut = (await findCards(env, more, services))
     .filter(({ d }) => !rules.kids || ['G', 'PG'].includes(usCertificate(d)))
-    .map(({ d }) => findCard(d, services))
-    .slice(0, FIND_MATCHES);
+    .slice(0, FIND_MATCHES)
+    .sort((a, b) => releasedOf(b.d) - releasedOf(a.d))
+    .map(({ d }) => findCard(d, services));
   // Nothing named and nothing asked for: the words were too few to go on
   // ("I'm trying to find a movie where"). The page asks for more.
   const vague = !!answer && !guessesOut.length && !saysSomething(wants);
