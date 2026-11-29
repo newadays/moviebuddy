@@ -295,7 +295,7 @@ const state = {
   name: profile.name || '',
   showMe: profile.showMe !== false, // show first name and city on the home page
   askName: !profile.name, // false once this device has given a name
-  answers: { mood: '', genres: [], time: '', services: [] },
+  answers: { mood: '', genres: [], time: '', services: [] }, // services: set from myServices() below
   kids: false,
   kidsChosen: false, // the kids question has been answered this time through
   partyId: '',
@@ -311,11 +311,37 @@ const state = {
   usageFrom: 'home',
   usageNote: '',
   hostName: '',
-  makeOwn: false, // home page: the "Pick your own" choices are open
   filmOpen: -1, // home page: which film tile has its details open (tap or click)
   taste: null, // Just me: the films to rate and the ratings given (see newTaste)
   shared: null, // a shared three opened from /s/<id>: { id, share } or { id, gone: true }
+  find: null, // Find a film: the search box and its results (see newFind)
 };
+
+// Find a film: the search box, the mic and the last results.
+function newFind(text) {
+  return {
+    text: text || '', // what is in the box, typed or heard
+    loading: false,
+    result: null, // the server's answer: { query, byTitle, guesses, matches, like, cost }
+    error: '',
+    listening: false,
+    micNote: '', // a line under the box: what the mic heard, or why it stopped
+    pickServices: false, // the services picker is open
+    kids: false,
+  };
+}
+state.find = newFind();
+state.answers.services = myServices();
+
+// The services this person subscribes to, kept on this device so the search
+// box and both flows start with them.
+function myServices() {
+  return (Array.isArray(profile.services) ? profile.services : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+}
+function saveServices(list) {
+  profile = { ...profile, services: [...new Set(list.map(Number))] };
+  writeStore(PROFILE_KEY, profile);
+}
 
 // Just me: everything the rating step keeps.
 function newTaste() {
@@ -345,11 +371,12 @@ function newId(length) {
 function reset(screen, keepAddress) {
   stopPolling();
   Object.assign(state, {
-    screen, mode: 'solo', answers: { mood: '', genres: [], time: '', services: [] }, kids: false, kidsChosen: false,
+    screen, mode: 'solo', answers: { mood: '', genres: [], time: '', services: myServices() }, kids: false, kidsChosen: false,
     partyId: '', mid: '', party: null, roundShown: 0, index: 0, votes: [],
-    chosenId: null, share: null, hostName: '', askName: !profile.name, makeOwn: false, filmOpen: -1,
+    chosenId: null, share: null, hostName: '', askName: !profile.name, filmOpen: -1,
     cardNote: null,
     taste: newTaste(),
+    find: newFind(),
   });
   if (location.hash && !keepAddress) history.replaceState(null, '', location.pathname + location.search);
   // Leaving a shared page: back to the site's own address, so a reload does not reopen it.
@@ -652,53 +679,75 @@ function picksBlock() {
 
 // "Pick your own": one giant button that opens the two ways to set up
 // the agent. Each choice starts the same flow as the buttons at the top.
-function makeOwnBlock() {
-  const open = state.makeOwn;
-  return `
-      <section class="own">
-        <button type="button" class="own-button" data-action="make-own" aria-expanded="${open}" aria-controls="own-choices">
-          Pick your own <span class="own-arrow" aria-hidden="true">${open ? '↓' : '→'}</span>
-        </button>
-        <div class="own-choices" id="own-choices"${open ? '' : ' hidden'}>
-          <button type="button" class="own-choice" data-action="start-solo">
-            <span class="own-choice__title">Just me <span aria-hidden="true">→</span></span>
-            <span class="own-choice__text">Your mood, your time and every service you subscribe to. The agent searches them all and finds three films for you in about a minute.</span>
-          </button>
-          <button type="button" class="own-choice" data-action="start-group">
-            <span class="own-choice__title">Watch with friends <span aria-hidden="true">→</span></span>
-            <span class="own-choice__text">Send one link. The agent searches across everyone's subscriptions for films the whole group can watch.</span>
-          </button>
-        </div>
-      </section>`;
-}
-
 function homeScreen() {
   const caption = profile.name
     ? `Welcome back, ${esc(profile.name)}. <button type="button" class="link-button" data-action="not-me">Not ${esc(profile.name)}?</button>`
-    : 'No account. About a minute each.';
+    : 'No account needed. About a minute.';
   return `
     <div class="wrap home">
       <section class="pitch">
-        <h1 tabindex="-1">Every subscription. <em>One search.</em></h1>
-        <p class="lede">Tell Movie Buddy your mood, your time and the streaming services you pay for. The agent searches all of them at once and finds three films you can watch tonight, no flicking between apps.</p>
-        <div class="cta">
-          <button type="button" class="button button--primary" data-action="start-solo">Just me</button>
-          <button type="button" class="button" data-action="start-group">Watch with friends</button>
-          <small>${caption}</small>
+        <div class="pitch-head">
+          <h1 tabindex="-1">Your next movie night <em>Starts here.</em></h1>
+          <p class="lede">Find something specific, or let us pick for you.</p>
         </div>
+        <section class="home-part" aria-labelledby="find-title">
+          <h2 class="home-head" id="find-title">Find a movie</h2>
+          ${findBlock()}
+        </section>
+        <hr class="home-rule">
+        <section class="home-part" aria-labelledby="decide-title">
+          <h2 class="home-head" id="decide-title">Can't decide?</h2>
+          <div class="surprise">
+            <h3 class="surprise-title">${ICON_SPARKLE}Surprise me!</h3>
+            <p class="surprise-text">Let Movie Buddy find three great movies based on your preferences.</p>
+            <button type="button" class="button button--primary surprise-go" data-action="start-solo">Recommend 3 movies</button>
+            <p class="small muted surprise-more">Watching with friends? <button type="button" class="link-button surprise-link" data-action="start-group">Start a group</button></p>
+          </div>
+          <p class="small muted home-caption">${caption}</p>
+        </section>
+        ${servicesBlock()}
         ${wallBlock()}
       </section>
       ${picksBlock()}
-      ${makeOwnBlock()}
     </div>
     <section class="steps">
       <div class="wrap steps-grid">
-        <div class="step"><b>1</b><h2>Add your subscriptions</h2><p>Netflix, Max, Prime Video, whatever you pay for, plus your mood and your time.</p></div>
-        <div class="step"><b>2</b><h2>The agent searches them all</h2><p>One search across every service you have, for films released in the last two years.</p></div>
-        <div class="step"><b>3</b><h2>Swipe and watch</h2><p>Right if you would watch it. With friends, everyone votes in private and you see where you agree.</p></div>
+        <div class="step"><b>1</b><h2>Add your subscriptions</h2><p>Netflix, Max, Prime Video, whatever you pay for. Every search and pick starts with them.</p></div>
+        <div class="step"><b>2</b><h2>Say what you want</h2><p>A title, a scene you remember, or an actor. Or tell the agent your mood and let it pick three.</p></div>
+        <div class="step"><b>3</b><h2>Watch it where you have it</h2><p>Every film shows which of your services carries it. With friends, everyone votes in private.</p></div>
       </div>
     </section>`;
 }
+
+// The services this person pays for: chips, with Edit opening every service.
+// Shared by the home page and the search results.
+function servicesBlock() {
+  const chosen = myServices();
+  const open = state.find.pickServices;
+  const picked = services.filter((s) => chosen.includes(s.id));
+  let chips;
+  if (open) {
+    chips = `<div class="chips home-services" role="group" aria-label="Choose your streaming services">${services.map((s) => {
+      const on = chosen.includes(s.id);
+      return `<button type="button" class="chip chip--sm" aria-pressed="${on}" data-action="find-toggle-service" data-id="${s.id}">${esc(s.label)}${on ? ICON_CHECK : ''}</button>`;
+    }).join('')}</div>`;
+  } else if (picked.length) {
+    chips = `<ul class="chips home-services" aria-label="Your streaming services">${picked.map((s) => `<li class="chip chip--sm chip--mine">${esc(s.label)}${ICON_CHECK}</li>`).join('')}</ul>`;
+  } else {
+    chips = '<p class="muted home-none">None chosen yet. Add the ones you pay for, and every film shows whether you can watch it.</p>';
+  }
+  const label = open ? 'Done' : picked.length ? 'Edit' : 'Add';
+  return `
+        <section class="home-part" aria-labelledby="services-title">
+          <div class="home-head-row">
+            <h2 class="home-head" id="services-title">Your streaming services</h2>
+            <button type="button" class="link-button home-edit" data-action="find-services" aria-expanded="${open}">${label}</button>
+          </div>
+          ${chips}
+          ${picked.length ? '<p class="small muted home-note">Searches and recommendations put your services first.</p>' : ''}
+        </section>`;
+}
+
 function stepHeader() {
   // Just me numbers only the four real steps: the name, asked once, has no number.
   const list = state.mode === 'solo' ? steps().filter((s) => s !== 'name') : steps();
@@ -1503,7 +1552,450 @@ function goneScreen() {
     </section>`;
 }
 
+// ---------------------------------------------------------------------------
+// Find a film: one search across your services, typed or spoken
+// ---------------------------------------------------------------------------
+//
+// A title is looked up for free. A description goes to one Muse Ember call
+// (POST /api/find), which names the films it thinks are meant and the kind of
+// film wanted; the Worker checks every name against TMDB. The mic uses the
+// browser's own speech-to-text (Chrome and Safari only, see mic.js): the words
+// land in the box, so a misheard word can be fixed before searching.
+
+const MAX_FIND_CHARS = 300;
+const micOk = typeof micSupported === 'function' && micSupported(window, navigator);
+const ICON_MIC = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+const ICON_SPARKLE = '<svg aria-hidden="true" class="surprise-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M10 4c.6 3.6 2.4 5.4 6 6-3.6.6-5.4 2.4-6 6-.6-3.6-2.4-5.4-6-6 3.6-.6 5.4-2.4 6-6z"/><circle cx="18.5" cy="5" r="1.6"/></svg>';
+const ICON_FIND = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>';
+const MIC_ERRORS = {
+  'not-allowed': 'The mic is blocked for this site. Allow it in your browser, or type instead.',
+  'service-not-allowed': 'The mic is blocked for this site. Allow it in your browser, or type instead.',
+  'no-speech': 'Didn\'t catch anything. Press the mic and try again, or type it.',
+  'audio-capture': 'No microphone found. Type it instead.',
+  network: 'Speech-to-text needs a connection. Type it instead.',
+};
+
+// What the mic panel says at each step, so people know what to do next.
+const MIC_STEPS = {
+  starting: 'Starting the mic… allow it if your browser asks.',
+  ready: 'Speak now: say the title, or describe what you remember.',
+  hearing: 'Hearing you…',
+  quiet: 'Nothing yet. Speak a little louder, or move closer to the mic.',
+  done: 'Got it. Searching…',
+};
+
+function findStatus() {
+  if (state.find.listening) return '';
+  return state.find.micNote || '';
+}
+
+// Shown while the mic listens: a live trace of the signal and the next step.
+function micPanel() {
+  const on = state.find.listening;
+  return `
+      <div class="find-listen" id="find-listen"${on ? '' : ' hidden'}>
+        <div class="find-listen-head small"><span class="find-listen-dot" aria-hidden="true"></span><span>Mic</span><span class="find-listen-tag" id="find-listen-tag">${esc(micTag())}</span></div>
+        <canvas class="find-scope" id="find-scope" aria-hidden="true"></canvas>
+        <p class="find-step" id="find-step" role="status">${esc(on ? MIC_STEPS[mic.step] || '' : '')}</p>
+        <button type="button" class="link-button find-link" data-action="find-mic">${esc(mic.words ? 'Done, search now' : 'Stop listening')}</button>
+        <p class="small muted find-privacy">Your browser turns speech into text (Google in Chrome, Apple in Safari). Movie Buddy only gets the words.</p>
+      </div>`;
+}
+
+function findBlock() {
+  const f = state.find;
+  const mic = micOk
+    ? `<button type="button" class="find-mic${f.listening ? ' is-listening' : ''}" data-action="find-mic" aria-pressed="${f.listening}" aria-label="${f.listening ? 'Stop listening' : 'Say it instead of typing'}">${ICON_MIC}</button>`
+    : '';
+  return `
+    <form id="find-form" class="find" role="search" novalidate>
+      <label class="visually-hidden" for="find-input">Describe a movie, scene, or actor</label>
+      <div class="find-box">
+        <textarea id="find-input" class="find-input" rows="2" maxlength="${MAX_FIND_CHARS}" autocomplete="off" enterkeyhint="search" spellcheck="false"
+          placeholder="${micOk ? 'Describe a movie, scene, or actor… or tap the mic' : 'Describe a movie, scene, or actor…'}">${esc(f.text)}</textarea>
+        <div class="find-actions">
+          ${mic}
+          <button type="submit" class="find-go" aria-label="Find"${f.loading ? ' disabled' : ''}>${ICON_FIND}</button>
+        </div>
+      </div>
+      ${micOk ? micPanel() : ''}
+      <p class="small find-status" id="find-status" role="status">${esc(findStatus())}</p>
+      <label class="check small find-kids"><input type="checkbox" id="find-kids" data-action="find-kids"${f.kids ? ' checked' : ''}><span>Kids watching: family films only</span></label>
+    </form>`;
+}
+
+// One film found, with where it streams: your services first.
+function findCard(c) {
+  const where = c.where || { mine: [], others: [], rentOrBuy: [], url: '' };
+  const mine = where.mine.map((m) => m.name);
+  let line = 'Not streaming in the US right now.';
+  let button = '';
+  if (mine.length) {
+    line = `<strong>On your ${esc(listNames(mine))}</strong>`;
+    button = `Watch on ${mine[0]}`;
+  } else if (where.others.length) {
+    line = `${myServices().length ? 'Not on your services. ' : ''}Included with ${esc(listNames(where.others))}.`;
+    button = 'Where to watch';
+  } else if (where.rentOrBuy.length) {
+    line = `Rent or buy on ${esc(listNames(where.rentOrBuy))}.`;
+    button = 'Where to watch';
+  }
+  const art = c.backdrop
+    ? `<img class="rec-art" src="${esc(c.backdrop)}" alt="" width="780" height="439" data-fallback="">`
+    : '<div class="rec-art poster-blank" aria-hidden="true"></div>';
+  return `
+      <article class="rec find-card${mine.length ? ' find-card--yours' : ''}">
+        ${art}
+        <div class="rec-body">
+          <h2>${esc(c.title)}</h2>
+          <span class="small muted">${esc([c.meta, c.certification].filter(Boolean).join(' · '))}</span>
+          ${tonesLine(c)}
+          ${c.why ? `<p class="why">${ICON_FIND}<span>Matches: ${esc(c.why)}</span></p>` : ''}
+          ${c.overview ? `<p class="small muted rec-note">${esc(c.overview)}</p>` : ''}
+          <p class="find-where">${line}</p>
+          ${where.url && button ? `<div class="rec-actions"><a class="button ${mine.length ? 'button--primary' : 'button--ghost'} button--sm" href="${esc(where.url)}" target="_blank" rel="noopener">${esc(button)}</a></div>` : ''}
+        </div>
+      </article>`;
+}
+
+function findScreen() {
+  const f = state.find;
+  const r = f.result;
+  let body = '';
+  if (f.loading) {
+    body = `
+      <div class="find-busy" aria-busy="true">
+        <p class="muted" style="margin:0" role="status">Looking across ${myServices().length ? 'your' : 'every'} streaming service…</p>
+        <div id="human-check" style="display:flex;justify-content:center"></div>
+      </div>`;
+  } else if (r) {
+    const guesses = r.guesses || [];
+    const matches = r.matches || [];
+    const parts = [];
+    if (guesses.length) {
+      const head = r.byTitle ? (guesses.length > 1 ? 'Films with that title' : 'Found it') : 'Could it be…?';
+      parts.push(`<h2 class="find-head">${head}</h2><div class="recs">${guesses.map(findCard).join('')}</div>`);
+    }
+    if (matches.length) {
+      // The one film found isn't on your services: these are similar ones that are.
+      const head = r.notYours ? `${esc(r.like)} isn't on your services. Similar films you have`
+        : `${r.like ? `Films like ${esc(r.like)}` : 'Films like that'}${myServices().length ? ' on your services' : ''}`;
+      parts.push(`<h2 class="find-head">${head}</h2><div class="recs">${matches.map(findCard).join('')}</div>`);
+    }
+    if (!parts.length) parts.push('<p class="muted" style="margin:0">Nothing matched. Try other words: an actor, a year, or a scene you remember.</p>');
+    const cost = r.byTitle
+      ? 'Found by title on TMDB: no Muse Ember call.'
+      : r.cost && r.cost.calls
+        ? `This search: 1 Muse Ember call, ${r.cost.tokens.toLocaleString('en-US')} tokens, about <strong>${money(r.cost.usd)}</strong>.`
+        : 'Muse Ember was unavailable, so this used TMDB\'s own search.';
+    body = `${parts.join('')}<p class="cost small muted">${cost}</p>`;
+  }
+  return `
+    <section class="screen screen--results find-page">
+      <h1 class="title title--small" tabindex="-1">Find a movie</h1>
+      ${findBlock()}
+      ${f.error ? `<p class="notice" role="alert">${esc(f.error)}</p>` : ''}
+      ${body}
+      ${f.loading ? '' : servicesBlock()}
+    </section>`;
+}
+
+function wireFindForm() {
+  const form = document.getElementById('find-form');
+  if (!form) return;
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    runFind(document.getElementById('find-input').value);
+  });
+  document.getElementById('find-input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      runFind(event.target.value);
+    }
+  });
+  document.getElementById('find-input').addEventListener('input', (event) => {
+    state.find.text = event.target.value;
+    if (state.find.micNote) { state.find.micNote = ''; setMicUi(); }
+  });
+}
+
+const FIND_ERRORS = {
+  limit: 'You\'ve used today\'s searches. They come back tomorrow; finding a film by its title still works.',
+  busy: 'Movie Buddy has reached today\'s shared search limit. Finding a film by its title still works.',
+  budget: 'Movie Buddy has used its Muse Ember budget. Finding a film by its title still works.',
+  'human-check': 'We could not confirm you are a person. Reload the page and try again.',
+  'too-long': `That's too long. Keep it under ${MAX_FIND_CHARS} characters.`,
+};
+
+async function runFind(raw) {
+  const text = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_FIND_CHARS);
+  if (mic.rec) { mic.autoSearch = false; mic.rec.stop(); }
+  if (!text) {
+    state.find.micNote = 'Type or say what you\'re looking for first.';
+    setMicUi();
+    const box = document.getElementById('find-input');
+    if (box) box.focus();
+    return;
+  }
+  if (state.find.loading) return;
+  if (sampleMode) { state.notice = 'Finding films needs the live site.'; render(); return; }
+  Object.assign(state.find, { text, loading: true, result: null, error: '', micNote: '', pickServices: false });
+  state.screen = 'find';
+  render();
+  try {
+    const turnstileToken = await humanToken();
+    const { status, data } = await api('/find', { text, services: myServices(), kids: state.find.kids, turnstileToken });
+    if (status === 200) {
+      if (!data.byTitle) humanVerified = true;
+      state.find.result = data;
+    } else {
+      state.find.error = FIND_ERRORS[data.error] || 'Something went wrong. Try again.';
+    }
+  } catch (err) {
+    state.find.error = 'Could not reach Movie Buddy. Check your connection and try again.';
+  }
+  state.find.loading = false;
+  render();
+}
+
+// The mic: the browser's speech-to-text fills the box as you speak, while a
+// trace shows the signal it hears and a line says what to do next. When you
+// stop talking (or press "Done"), it searches by itself; the words stay in
+// the box, so a misheard word can be fixed and searched again.
+const MIC_TRACES = 14; // how many recent traces are drawn over each other
+const MIC_POINTS = 120; // points across one trace
+const MIC_PAUSE_MS = 1600; // this long without new words ends listening
+const MIC_GIVE_UP_MS = 10000; // this long without any words stops the mic
+const MIC_QUIET_MS = 4500; // this long without sound shows a hint
+const mic = {
+  rec: null, step: '', words: '', autoSearch: true,
+  startedAt: 0, lastSound: 0, lastWord: 0,
+  level: 0, target: 0, traces: [], frame: 0,
+  ctx: null, stream: null, analyser: null, buf: null, live: false,
+};
+
+// The label over the trace: the raw signal where the page can read it,
+// otherwise the speech-to-text's own activity.
+function micTag() {
+  return mic.live ? 'live signal' : 'speech activity';
+}
+
+function setMicUi() {
+  const listening = state.find.listening;
+  const button = app.querySelector('.find-box [data-action="find-mic"]');
+  if (button) {
+    button.setAttribute('aria-pressed', String(listening));
+    button.setAttribute('aria-label', listening ? 'Stop listening' : 'Say it instead of typing');
+    button.classList.toggle('is-listening', listening);
+  }
+  const panel = document.getElementById('find-listen');
+  if (panel) {
+    panel.hidden = !listening;
+    const step = document.getElementById('find-step');
+    const text = listening ? MIC_STEPS[mic.step] || '' : '';
+    if (step && step.textContent !== text) step.textContent = text;
+    const tag = document.getElementById('find-listen-tag');
+    if (tag) tag.textContent = micTag();
+    const done = panel.querySelector('[data-action="find-mic"]');
+    if (done) done.textContent = mic.words ? 'Done, search now' : 'Stop listening';
+  }
+  const status = document.getElementById('find-status');
+  if (status) status.textContent = findStatus();
+}
+
+function setMicStep(step) {
+  if (mic.step === step) return;
+  mic.step = step;
+  setMicUi();
+}
+
+// Open the mic a second time to read its signal (desktop browsers only, see
+// micMeterOk in mic.js). If that fails, the trace follows speech events.
+async function startMeter(ctx) {
+  if (!ctx || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    if (!mic.rec || mic.ctx !== ctx) { stream.getTracks().forEach((t) => t.stop()); return; }
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    Object.assign(mic, { stream, analyser, buf: new Float32Array(analyser.fftSize), live: true });
+    setMicUi();
+  } catch (err) {
+    // No second listener: the speech-activity trace carries on.
+  }
+}
+
+function stopMeter() {
+  if (mic.stream) mic.stream.getTracks().forEach((t) => t.stop());
+  if (mic.ctx) mic.ctx.close().catch(() => {});
+  if (mic.frame) cancelAnimationFrame(mic.frame);
+  Object.assign(mic, { ctx: null, stream: null, analyser: null, buf: null, live: false, frame: 0, traces: [], level: 0, target: 0 });
+}
+
+// One frame: read or make a trace, draw the last few over each other (like
+// an oscilloscope's persistence), and move the steps along.
+function drawScope(now) {
+  mic.frame = 0;
+  if (!mic.rec) return;
+  const canvas = document.getElementById('find-scope');
+  let trace;
+  if (mic.analyser) {
+    mic.analyser.getFloatTimeDomainData(mic.buf);
+    if (micLevel(mic.buf) > 0.02) mic.lastSound = now;
+    const gain = 3; // speech rarely swings past a third of full scale
+    trace = micTrace(mic.buf, MIC_POINTS).map((v) => Math.max(-1, Math.min(1, v * gain)));
+  } else {
+    mic.target *= 0.97;
+    mic.level += (mic.target - mic.level) * 0.18;
+    trace = speechTrace(mic.level, now / 1000, MIC_POINTS);
+  }
+  mic.traces.push(trace);
+  if (mic.traces.length > (reducedMotion() ? 1 : MIC_TRACES)) mic.traces.shift();
+  if (canvas) paintScope(canvas, mic.traces);
+  micTick(now);
+  if (mic.rec) mic.frame = requestAnimationFrame(drawScope);
+}
+
+function reducedMotion() {
+  return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function paintScope(canvas, traces) {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext('2d');
+  const css = getComputedStyle(canvas);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  // The grid: eight columns, four rows, and a stronger centre line.
+  g.strokeStyle = css.getPropertyValue('--line').trim() || 'rgba(255,255,255,0.1)';
+  g.lineWidth = 1;
+  g.globalAlpha = 1;
+  g.beginPath();
+  for (let i = 1; i < 8; i += 1) { const x = Math.round((w * i) / 8) + 0.5; g.moveTo(x, 0); g.lineTo(x, h); }
+  for (let i = 1; i < 4; i += 1) { const y = Math.round((h * i) / 4) + 0.5; g.moveTo(0, y); g.lineTo(w, y); }
+  g.stroke();
+  // The traces, oldest faintest.
+  g.strokeStyle = css.getPropertyValue('--accent').trim() || '#E5182B';
+  g.lineWidth = 1.25;
+  g.lineJoin = 'round';
+  const mid = h / 2;
+  const reach = h * 0.44;
+  traces.forEach((trace, n) => {
+    g.globalAlpha = traces.length === 1 ? 0.9 : 0.12 + 0.68 * (n / (traces.length - 1)) ** 2;
+    g.beginPath();
+    trace.forEach((v, i) => {
+      const x = (i / (trace.length - 1)) * w;
+      const y = mid - v * reach;
+      if (i) g.lineTo(x, y); else g.moveTo(x, y);
+    });
+    g.stroke();
+  });
+  g.globalAlpha = 1;
+}
+
+// Move the steps along, and end listening when the talking is over.
+function micTick(now) {
+  if (!mic.rec || mic.step === 'starting') return;
+  if (mic.words && now - mic.lastWord > MIC_PAUSE_MS) { mic.rec.stop(); return; }
+  if (!mic.words && now - mic.startedAt > MIC_GIVE_UP_MS) {
+    state.find.micNote = MIC_ERRORS['no-speech'];
+    mic.rec.abort();
+    return;
+  }
+  if (mic.words || now - mic.lastSound < 600) setMicStep('hearing');
+  else if (now - Math.max(mic.startedAt, mic.lastSound) > MIC_QUIET_MS) setMicStep('quiet');
+  else setMicStep('ready');
+}
+
+function toggleMic() {
+  if (mic.rec) { mic.rec.stop(); return; } // with words, ending searches them
+  const Speech = speechApi(window);
+  if (!micOk || !Speech) return;
+  // Put the phone keyboard away: the words are coming by voice.
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  const rec = new Speech();
+  rec.lang = 'en-US';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+  const listening = () => {
+    if (mic.rec !== rec || mic.step !== 'starting') return;
+    mic.startedAt = performance.now();
+    setMicStep('ready');
+  };
+  rec.onstart = listening;
+  rec.onaudiostart = listening;
+  const sound = () => { mic.lastSound = performance.now(); mic.target = Math.max(mic.target, 0.7); };
+  rec.onsoundstart = sound;
+  rec.onspeechstart = sound;
+  rec.onspeechend = () => { mic.target = 0.15; };
+  rec.onresult = (event) => {
+    if (mic.rec !== rec) return;
+    listening();
+    const words = [...event.results].map((r) => r[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
+    if (!words) return;
+    mic.words = words.slice(0, MAX_FIND_CHARS);
+    mic.lastWord = performance.now();
+    mic.lastSound = mic.lastWord;
+    mic.target = 1;
+    state.find.text = mic.words;
+    const box = document.getElementById('find-input');
+    if (box) box.value = state.find.text;
+    setMicUi();
+  };
+  rec.onerror = (event) => {
+    if (event.error === 'aborted') return;
+    if (event.error === 'no-speech' && mic.words) return;
+    state.find.micNote = MIC_ERRORS[event.error] || 'The mic stopped. Type it instead.';
+  };
+  rec.onend = () => {
+    if (mic.rec !== rec) return;
+    const { words, autoSearch } = mic;
+    mic.rec = null;
+    stopMeter();
+    state.find.listening = false;
+    if (words && autoSearch && !state.find.loading) {
+      mic.step = 'done';
+      state.find.micNote = '';
+      runFind(words);
+      return;
+    }
+    mic.step = '';
+    setMicUi();
+  };
+  stopMeter();
+  const AudioContextType = window.AudioContext || window.webkitAudioContext;
+  // Made here, in the press itself, so Safari lets it play.
+  const ctx = AudioContextType && micMeterOk(navigator) ? new AudioContextType() : null;
+  Object.assign(mic, { rec, step: 'starting', words: '', autoSearch: true, startedAt: performance.now(), lastSound: 0, lastWord: 0, ctx });
+  state.find.listening = true;
+  state.find.micNote = '';
+  setMicUi();
+  try {
+    rec.start();
+  } catch (err) {
+    mic.rec = null;
+    stopMeter();
+    state.find.listening = false;
+    state.find.micNote = 'The mic could not start. Type it instead.';
+    setMicUi();
+    return;
+  }
+  startMeter(ctx);
+  mic.frame = requestAnimationFrame(drawScope);
+}
+
 const SCREENS = {
+  find: findScreen,
   home: homeScreen, name: nameScreen, mood: moodScreen, genres: genresScreen, time: timeScreen, services: servicesScreen,
   kids: kidsScreen, rate: rateScreen, shared: sharedScreen, lobby: lobbyScreen, loading: loadingScreen, deck: deckScreen, reason: reasonScreen,
   results: resultsScreen, tonight: tonightScreen, usage: usageScreen, gone: goneScreen,
@@ -1530,6 +2022,7 @@ function render(options) {
 
   if (state.screen === 'deck') wireCard();
   if (state.screen === 'name') wireNameForm();
+  if (state.screen === 'home' || state.screen === 'find') wireFindForm();
   // Move focus to the new screen's heading so keyboard and screen-reader
   // users land in the right place. Skipped for in-place updates.
   if (!quiet) {
@@ -1861,12 +2354,6 @@ const ACTIONS = {
     try { await Notification.requestPermission(); } catch (err) { /* treated as not granted */ }
     render({ focus: false });
   },
-  'make-own'() {
-    state.makeOwn = !state.makeOwn;
-    render({ focus: false });
-    const target = state.makeOwn ? app.querySelector('.own-choice') : app.querySelector('.own-button');
-    if (target) target.focus();
-  },
   'not-me'() {
     profile = { id: newId(16), name: '', showMe: true };
     writeStore(PROFILE_KEY, profile);
@@ -1894,7 +2381,29 @@ const ACTIONS = {
     const n = Number(id);
     const list = state.answers.services;
     state.answers.services = list.includes(n) ? list.filter((x) => x !== n) : list.concat(n);
+    saveServices(state.answers.services);
     render({ focus: false });
+  },
+  // Find a film
+  'find-mic'() { toggleMic(); },
+  'find-services'() {
+    state.find.pickServices = !state.find.pickServices;
+    render({ focus: false });
+    const target = app.querySelector(state.find.pickServices ? '[data-action="find-toggle-service"]' : '[data-action="find-services"]');
+    if (target) target.focus();
+  },
+  'find-toggle-service'(id) {
+    const n = Number(id);
+    const list = myServices();
+    saveServices(list.includes(n) ? list.filter((x) => x !== n) : list.concat(n));
+    state.answers.services = myServices();
+    render({ focus: false });
+    const again = app.querySelector(`[data-action="find-toggle-service"][data-id="${CSS.escape(String(id))}"]`);
+    if (again) again.focus();
+  },
+  'find-kids'() {
+    const box = document.getElementById('find-kids');
+    state.find.kids = !!(box && box.checked);
   },
   'new-round': newRound,
   async 'share-three'() {

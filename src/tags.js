@@ -193,6 +193,18 @@ export function moodFit(id, moods) {
   return moods.reduce((sum, m) => sum + (t.moods[m] || 0), 0) / moods.length;
 }
 
+// Find a film: how well a film matches the moods and tones someone asked
+// for, 0 to 1 (moods by strength, tones by how many it has). Null when the
+// film is untagged or nothing of the kind was asked.
+export function tagMatch(id, { moods = [], tones = [] } = {}) {
+  const t = tagsFor(id);
+  if (!t || (!moods.length && !tones.length)) return null;
+  const parts = [];
+  if (moods.length) parts.push(moods.reduce((sum, m) => sum + (t.moods[m] || 0) / 3, 0) / moods.length);
+  if (tones.length) parts.push(tones.filter((tone) => t.tones.includes(tone)).length / tones.length);
+  return parts.reduce((a, b) => a + b, 0) / parts.length;
+}
+
 // The random picker: how likely a film is to be drawn, relative to the rest
 // of its pool. A film that suits everyone's mood fully is drawn about seven
 // times as often as an untagged one; a film that suits nobody's, about a

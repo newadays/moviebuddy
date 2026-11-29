@@ -1,6 +1,13 @@
 # Movie Buddy
 
-An agent, built on Muse Ember, that helps a group of friends agree on a film
+Find the film you want across every streaming service you pay for, by typing
+or saying it, even if you can't remember its name. Built on Muse Ember.
+
+Say "the one where a guy relives the same day" and Movie Buddy names the
+films you probably mean, checks each one is real, and shows which of your
+services has it. See [Find a film](#find-a-film-type-or-say-it).
+
+It also recommends: an agent that helps a group of friends agree on a film
 across the streaming services they have between them.
 
 One person sends a link. Everyone adds their mood, how long they have and their
@@ -13,7 +20,7 @@ recommend or ask you to rate, one call per film, and tagged how each one
 feels to watch. Those tags drive both flows (see [The catalog](#the-catalog-muse-ember-tags-every-film-first)).
 
 ```
-public/            the site (HTML, CSS, JavaScript, no build step)
+public/            the site (HTML, CSS, JavaScript, no build step); mic.js decides who sees the mic
 src/worker.js      the API: the agent, groups, TMDB, limits, budget, trace
 src/tags.js        how films are described: genres, moods and Ember's tags
 src/catalog.js     Ember's tags for every film, written by the tagger
@@ -22,6 +29,50 @@ scripts/           the catalog tagger, and exports of the trace and feedback
 wrangler.jsonc     Cloudflare configuration
 test/              tests and a local server that need no keys
 ```
+
+## Find a film: type it or say it
+
+A search box with a mic sits at the top of the home page. People describe the
+film in their own words; they often don't know the title.
+
+- **A title** ("Dune Part Two", "Heat 1995") is looked up on TMDB. If a film
+  has exactly that title, it is shown at once. No Ember call, and no
+  allowance is used.
+- **Anything else** is one Muse Ember call (`POST /api/find`), at
+  `reasoning_effort: "minimal"`. Ember answers in a strict schema with up to
+  five films it thinks are meant ("time loop, Bill Murray") and what kind of
+  film is wanted: genres, moods and tones from the catalog's lists, years,
+  runtime, and a film it should be like.
+- **Nothing invented is shown.** Every film Ember names is checked against
+  TMDB's search (title, and year to within one). If fewer than two survive,
+  "Films like that" are added: a TMDB search on your services with what was
+  asked for, plus TMDB's recommendations for a film you named. They are
+  ranked by how well their catalog tags match the moods and tones asked for.
+  With kids watching, those are rated G or PG.
+- **Where to watch** comes with every film: "On your Netflix" first, then
+  other subscriptions, then rent or buy, with JustWatch's link.
+- **Your services** are chosen once and kept on your device. Just me and Watch
+  with friends start with them too.
+
+**The mic** uses the browser's own speech-to-text, so Ember only ever sees
+words. The words appear in the box as you speak, so a misheard one can be
+fixed before pressing Find. It is offered only in **Chrome and Safari**:
+other browsers (Firefox, Opera, Edge, Brave, Samsung Internet, other iOS
+browsers) get no mic button, and typing works everywhere. Some of them expose
+the same API and then fail when it is used, so `public/mic.js` checks both
+the API and the browser; `test/mic.test.mjs` checks it against 15 browsers.
+Chrome turns speech into text on Google's servers and Safari on Apple's; the
+page says so under the box. Movie Buddy never receives audio.
+
+**Cost.** A typed or spoken description is about 900 tokens in and a few
+hundred out at minimal reasoning: about $0.0002. A title costs nothing. Each
+visitor gets `FINDS_PER_DAY` (30) descriptions a day, everyone together
+`DAILY_FIND_CAP` (800), and searches share the site's `BUDGET_USD` ceiling,
+so the worst case is about $0.16 a day. Searches pass the same checks as a
+round (same site, rate limit, allowance, daily cap, ceiling, human check).
+What was searched and what came back is kept 30 days for the trace
+(`find:<time>:<id>`), without the visitor's services or address;
+`npm run trace` includes it.
 
 ## The catalog: Muse Ember tags every film first
 
@@ -104,7 +155,7 @@ Built for the Meta Muse Ember Hackathon (build window Nov 23 to Dec 2, 2026).
 ## Try it with no keys
 
 ```
-npm test         # 71 tests against stand-in services
+npm test         # 77 tests against stand-in services
 npm run local    # the whole site on http://localhost:8790
 ```
 
@@ -281,10 +332,14 @@ Every round's cost is worked out from the token counts Meta reports, at Muse
 Ember's list prices, and shown to the whole group under the cards and the
 result. The usage screen shows the visitor's total for the day.
 
-The prices are constants at the top of `src/worker.js` (`PRICE_PER_MILLION`).
-It is an estimate, not a bill: cached input is priced at the cached rate only
-if Meta reports cached tokens in the `usage.prompt_tokens_details` field, which
-is unconfirmed. Compare against Meta's dashboard after the first real rounds.
+The prices are constants in `src/ember.js` (`PRICE_PER_MILLION`), shared with
+the catalog tagger. It is an estimate, not a bill. Meta does report cached
+tokens in `usage.prompt_tokens_details` (62% of the catalog run's input was
+cached), and they are priced at the cached rate. Compare against Meta's
+dashboard.
+
+Rounds ask for `reasoning_effort: "low"`. Meta's default is "max", and
+reasoning is billed as output; before this, rounds averaged about $0.0018.
 
 ## The waiting screen
 
@@ -391,6 +446,8 @@ Set in `wrangler.jsonc` under `vars`:
 | `ROUNDS_PER_DAY` | 10 | rounds each visitor may start per day |
 | `EXTRA_ROUNDS` | 5 | granted once a day when a visitor asks |
 | `DAILY_ROUND_CAP` | 400 | rounds for all visitors together per day |
+| `FINDS_PER_DAY` | 30 | Find a film descriptions each visitor may search per day (titles are free) |
+| `DAILY_FIND_CAP` | 800 | descriptions for all visitors together per day |
 
 A group's round is charged to the host. Joining and voting are free. A group
 holds at most 8 people and lasts two days.

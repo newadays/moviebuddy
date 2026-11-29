@@ -1,6 +1,6 @@
 import { scoreList } from './metrics.js';
 import { META_CHAT, EMBER_MODEL, PRICE_PER_MILLION, costUsd, usageOf } from './ember.js';
-import { GENRE_IDS, tagsFor, tagKeys, sharedTones, moodFit, drawWeight, catalogInfo } from './tags.js';
+import { GENRE_IDS, MOODS, TONES, tagsFor, tagKeys, sharedTones, moodFit, drawWeight, tagMatch, catalogInfo } from './tags.js';
 
 /*
  * Movie Buddy: Cloudflare Worker.
@@ -24,6 +24,7 @@ import { GENRE_IDS, tagsFor, tagKeys, sharedTones, moodFit, drawWeight, catalogI
  *   GET  /api/wall                   who has used the site lately: first names and places
  *   GET  /api/usage                  this visitor's rounds left today, and the site's budget
  *   POST /api/usage/request          ask for extra rounds (once a day)
+ *   POST /api/find                   find a film on your services from a title or a description
  *   GET  /api/admin/trace            every Ember prompt, token count and cost (needs ADMIN_KEY)
  *   GET  /api/admin/feedback         every ranked list shown and its labels (needs ADMIN_KEY)
  *   GET  /api/stats                  Data for Nerds: usage and MRR / MAP / NDCG, site-wide
@@ -532,11 +533,15 @@ function shapePick(details, party, extra) {
 // Muse Ember
 // ---------------------------------------------------------------------------
 
+// Meta's default reasoning level is "max", billed as output. Rounds only
+// choose and explain three films, so "low" is plenty; a call can ask for another.
+const ROUND_REASONING = 'low';
+
 async function ember(env, body) {
   const res = await fetch(META_CHAT, {
     method: 'POST',
     headers: { Authorization: `Bearer ${env.MODEL_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: EMBER_MODEL, ...body }),
+    body: JSON.stringify({ model: EMBER_MODEL, reasoning_effort: ROUND_REASONING, ...body }),
   });
   if (!res.ok) throw new Error(`Ember ${res.status}`);
   const data = await res.json();
@@ -1937,7 +1942,7 @@ async function handleStats(env) {
   return json({
     since: stats.since,
     catalog: { films: info.films || 0, calls: info.calls || 0, costUsd: info.costUsd || 0, taggedAt: info.to || null },
-    usage: { people: wall.people, rounds: stats.rounds, shares: stats.shares, swaps: stats.swaps, clicks: stats.clicks, spentUsd: budget.spentUsd, limitUsd: budget.limitUsd },
+    usage: { people: wall.people, rounds: stats.rounds, finds: stats.finds || 0, shares: stats.shares, swaps: stats.swaps, clicks: stats.clicks, spentUsd: budget.spentUsd, limitUsd: budget.limitUsd },
     recommendations: { taste: { lists: stats.recs.taste.lists, ...mean(stats.recs.taste) }, group: { lists: stats.recs.group.lists, ...mean(stats.recs.group) } },
   }, 200, { 'Cache-Control': 'public, max-age=60' });
 }
@@ -2104,10 +2109,11 @@ async function handleTrace(request, env) {
   if (!env.ADMIN_KEY || auth !== `Bearer ${env.ADMIN_KEY}`) return json({ error: 'not-found' }, 404);
 
   const url = new URL(request.url);
-  const kind = url.searchParams.get('kind') === 'failed' ? 'failed' : 'rounds';
-  const listing = await env.USAGE.list({ prefix: kind === 'failed' ? 'fail:' : 'p:', cursor: url.searchParams.get('cursor') || undefined, limit: 200 });
+  const kind = ['failed', 'finds'].includes(url.searchParams.get('kind')) ? url.searchParams.get('kind') : 'rounds';
+  const prefix = { failed: 'fail:', finds: 'find:', rounds: 'p:' }[kind];
+  const listing = await env.USAGE.list({ prefix, cursor: url.searchParams.get('cursor') || undefined, limit: 200 });
   // Round records are p:<group>:r:<n>. Groups and votes share the prefix.
-  const names = listing.keys.map((k) => k.name).filter((name) => kind === 'failed' || /^p:[a-z0-9]+:r:\d+$/.test(name));
+  const names = listing.keys.map((k) => k.name).filter((name) => kind !== 'rounds' || /^p:[a-z0-9]+:r:\d+$/.test(name));
   const records = await Promise.all(names.map((name) => env.USAGE.get(name, 'json')));
 
   const rounds = records.filter(Boolean).map((r, i) => {
@@ -2115,7 +2121,7 @@ async function handleTrace(request, env) {
     return {
       key: names[i],
       at: r.createdAt || r.at,
-      outcome: kind === 'failed' ? r.reason : 'served',
+      outcome: kind === 'failed' ? r.reason : kind === 'finds' ? r.outcome : 'served',
       variant: t.variant,
       fallback: t.fallback,
       groupSize: r.groupSize,
@@ -2147,6 +2153,369 @@ async function handleUsageRequest(request, env) {
   record.note = String((body && body.note) || '').slice(0, 200); // what they were looking for
   await writeRecord(env, key, record);
   return json({ granted: true, extra: setting(env, 'EXTRA_ROUNDS', 5), usage: usageView(env, record) });
+}
+
+// ---------------------------------------------------------------------------
+// Find a film: one search across your services, typed or spoken
+// ---------------------------------------------------------------------------
+//
+// POST /api/find { text, services, kids, turnstileToken }
+//
+// Spoken searches are turned into words by the browser, so only text reaches
+// the Worker. A title is looked up on TMDB for free. Anything else is one
+// Muse Ember call: Ember names the films it thinks are meant and says what
+// kind of film is wanted. Every film it names is checked against TMDB, and
+// the kind of film becomes a TMDB search on the person's services, ranked by
+// the catalog's tags. Each film comes back with where it streams, the
+// person's own services first.
+
+const FIND_MAX_CHARS = 300;
+const FIND_GUESSES = 5; // films Ember may name
+const FIND_MATCHES = 6; // "films like that" shown
+const FIND_CANDIDATES = 10; // looked at closely for those six
+const FIND_RESERVE_USD = 0.005; // more than one search can cost
+// A search needs little thought, and reasoning is billed as output: Meta's
+// default ("max") cost the catalog pilot eight times as much.
+const FIND_REASONING = 'minimal';
+
+const FIND_SYSTEM = [
+  'You are the film finder for Movie Buddy, a site that finds films across the streaming services people pay for.',
+  'Someone describes a film in their own words, often typed or spoken in a hurry. They may not know the title,',
+  'may misremember details, or may describe a kind of film rather than one film. The words may contain speech-to-text mistakes.',
+  `titles: up to ${FIND_GUESSES} real feature films they most likely mean, best first, each with its release year (0 if unsure)`,
+  'and "why": at most 8 words naming the detail that matches what they said.',
+  'Name only films you are sure exist. If they describe a kind of film rather than one they have in mind, give an empty list.',
+  'wants: what kind of film they are after, from their words only: genres, moods and tones from the lists,',
+  'up to 3 plot keywords (short, plain words such as "heist", "time loop", "zombies", "road trip"),',
+  'the earliest and latest release year, the longest runtime in minutes, and like_title if they name a film it should be like.',
+  'Use 0, an empty list or an empty string for anything they did not say.',
+].join(' ');
+
+const zeroIfUnsaid = (what) => ({ type: 'integer', description: `${what}; 0 if not said` });
+const FIND_SCHEMA = {
+  name: 'FindQuery',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['titles', 'wants'],
+    properties: {
+      titles: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['title', 'year', 'why'],
+          properties: { title: { type: 'string' }, year: zeroIfUnsaid('release year'), why: { type: 'string' } },
+        },
+      },
+      wants: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['genres', 'moods', 'tones', 'keywords', 'year_from', 'year_to', 'max_minutes', 'like_title'],
+        properties: {
+          genres: { type: 'array', items: { type: 'string', enum: Object.keys(GENRE_IDS) } },
+          moods: { type: 'array', items: { type: 'string', enum: MOODS } },
+          tones: { type: 'array', items: { type: 'string', enum: TONES } },
+          keywords: { type: 'array', items: { type: 'string' }, description: 'up to 3 plot words, such as "heist"' },
+          year_from: zeroIfUnsaid('earliest release year'),
+          year_to: zeroIfUnsaid('latest release year'),
+          max_minutes: zeroIfUnsaid('longest runtime in minutes'),
+          like_title: { type: 'string', description: 'a film it should be like; "" if none' },
+        },
+      },
+    },
+  },
+};
+
+// Titles compared loosely: case, accents, punctuation, "&" and a leading
+// "The", "A" or "An" do not matter.
+function normTitle(text) {
+  return String(text || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
+    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/^(the|a|an) /, '');
+}
+const yearOf = (m) => Number(String(m.release_date || '').slice(0, 4)) || 0;
+
+// "Heat", "heat 1995", "Heat (1995)": a title and, maybe, a year.
+function titleAndYear(text) {
+  const m = text.match(/^(.*?)[\s(]+((?:19|20)\d{2})\)?$/);
+  return m && m[1].trim() ? { title: m[1].trim(), year: Number(m[2]) } : { title: text.trim(), year: 0 };
+}
+
+// TMDB's films with exactly this title (and year, if given), most popular first.
+async function filmsTitled(env, title, year) {
+  const data = await tmdb(env, '/search/movie', { query: title, include_adult: 'false', language: 'en-US' }, 3600).catch(() => null);
+  const wanted = normTitle(title);
+  if (!wanted) return [];
+  return ((data && data.results) || [])
+    .filter((m) => normTitle(m.title) === wanted || normTitle(m.original_title) === wanted)
+    .filter((m) => !year || Math.abs(yearOf(m) - year) <= 1)
+    .sort((a, b) => (year ? Math.abs(yearOf(a) - year) - Math.abs(yearOf(b) - year) : 0) || (b.popularity || 0) - (a.popularity || 0));
+}
+
+// Where one film streams, for someone with these services: theirs first,
+// then other subscriptions, then rent or buy, with JustWatch's link.
+function availability(details, services) {
+  const region = details['watch/providers'] && details['watch/providers'].results && details['watch/providers'].results[REGION];
+  const flatrate = (region && region.flatrate) || [];
+  const logo = (p) => (p.logo_path ? `${TMDB_IMAGE}/w92${p.logo_path}` : '');
+  const paid = [...new Set([...((region && region.rent) || []), ...((region && region.buy) || [])].map((p) => p.provider_name))];
+  return {
+    mine: flatrate.filter((p) => services.includes(p.provider_id)).map((p) => ({ name: p.provider_name, logo: logo(p) })),
+    others: flatrate.filter((p) => !services.includes(p.provider_id)).map((p) => p.provider_name).slice(0, 4),
+    rentOrBuy: paid.slice(0, 3),
+    url: (region && region.link) || '',
+  };
+}
+
+function findCard(details, services, extra = {}) {
+  const year = (details.release_date || '').slice(0, 4);
+  const runtime = details.runtime ? `${Math.floor(details.runtime / 60)}h ${String(details.runtime % 60).padStart(2, '0')}m` : '';
+  const genre = details.genres && details.genres[0] ? details.genres[0].name : '';
+  const tags = tagsFor(details.id);
+  return {
+    id: String(details.id),
+    title: details.title,
+    meta: [year, runtime, genre].filter(Boolean).join(' · '),
+    minutes: details.runtime || null,
+    poster: details.poster_path ? `${TMDB_IMAGE}/w500${details.poster_path}` : '',
+    backdrop: details.backdrop_path ? `${TMDB_IMAGE}/w780${details.backdrop_path}` : '',
+    overview: firstSentences(details.overview, 180),
+    certification: usCertificate(details),
+    tones: tags ? tags.tones.slice(0, 3) : [],
+    where: availability(details, services),
+    ...extra,
+  };
+}
+
+// Cards for films, in order. A film whose details fail is left out.
+async function findCards(env, films, services) {
+  const details = await Promise.all(films.map((f) => filmDetails(env, f.id).catch(() => null)));
+  return films.map((f, i) => (details[i] && details[i].id ? { f, d: details[i] } : null)).filter(Boolean);
+}
+
+function cleanWants(raw) {
+  const w = raw && typeof raw === 'object' ? raw : {};
+  const pick = (value, allowed, max) => [...new Set((Array.isArray(value) ? value : []).map((x) => String(x).toLowerCase()))]
+    .filter((x) => allowed.includes(x)).slice(0, max);
+  const year = (v) => (Number.isInteger(v) && v >= 1900 && v <= 2100 ? v : 0);
+  return {
+    genres: pick(w.genres, Object.keys(GENRE_IDS), MAX_GENRES),
+    moods: pick(w.moods, MOODS, 2),
+    tones: pick(w.tones, TONES, 4),
+    keywords: [...new Set((Array.isArray(w.keywords) ? w.keywords : []).map((k) => String(k).toLowerCase().replace(/[^a-z0-9' -]/g, '').trim()))]
+      .filter((k) => k.length >= 3 && k.length <= 30).slice(0, 3),
+    yearFrom: year(w.year_from),
+    yearTo: year(w.year_to),
+    maxMinutes: Number.isInteger(w.max_minutes) && w.max_minutes >= 60 && w.max_minutes <= 400 ? w.max_minutes : 0,
+    likeTitle: String(w.like_title || '').trim().slice(0, 100),
+  };
+}
+const saysSomething = (w) => !!(w.genres.length || w.moods.length || w.tones.length || w.keywords.length || w.yearFrom || w.yearTo || w.maxMinutes || w.likeTitle);
+
+// TMDB keyword ids for the plot words Ember picked out ("heist", "time loop").
+async function keywordIds(env, words) {
+  const found = await Promise.all(words.map((word) => tmdb(env, '/search/keyword', { query: word }, 86400).catch(() => null)));
+  return [...new Set(found.map((data, i) => {
+    const results = (data && data.results) || [];
+    const exact = results.find((k) => normTitle(k.name) === normTitle(words[i]));
+    return (exact || results[0] || {}).id;
+  }).filter(Boolean))];
+}
+
+// "Films like that": TMDB's search on the person's services with what they
+// asked for, plus TMDB's recommendations for a film named, ranked by how well
+// each film's catalog tags match the moods and tones asked for.
+//
+// Strictest first: every genre named together with a plot keyword (a funny
+// heist film is comedy AND crime, about a heist). Only when that finds too
+// few does it loosen: any of the genres, then genres without the keyword.
+// Films from a stricter search rank above those from a looser one.
+async function filmsLike(env, wants, rules, exclude, like) {
+  const base = ageFilter({ include_adult: 'false', include_video: 'false', language: 'en-US', sort_by: 'popularity.desc', 'vote_count.gte': 100, page: 1 }, rules);
+  if (wants.yearFrom) base['primary_release_date.gte'] = `${wants.yearFrom}-01-01`;
+  if (wants.yearTo) base['primary_release_date.lte'] = `${wants.yearTo}-12-31`;
+  if (wants.maxMinutes) base['with_runtime.lte'] = wants.maxMinutes;
+  if (rules.services.length) {
+    base.with_watch_providers = rules.services.join('|');
+    base.watch_region = REGION;
+    base.with_watch_monetization_types = 'flatrate';
+  }
+  const genres = wants.genres.map((g) => GENRE_IDS[g]);
+  const [keywords, recs] = await Promise.all([
+    keywordIds(env, wants.keywords || []),
+    like ? tmdb(env, `/movie/${like.id}/recommendations`, { language: 'en-US', page: 1 }, 3600).catch(() => null) : null,
+  ]);
+  const tries = [];
+  const plan = (withGenres, withKeywords) => {
+    // Never an unfiltered search when something was asked for.
+    if (!withGenres && !withKeywords && (genres.length || keywords.length)) return;
+    const params = { ...base, ...(withGenres ? { with_genres: withGenres } : {}), ...(withKeywords ? { with_keywords: withKeywords } : {}) };
+    if (!tries.some((t) => JSON.stringify(t) === JSON.stringify(params))) tries.push(params);
+  };
+  plan(genres.join(','), keywords.join('|'));
+  plan(genres.join('|'), keywords.join('|'));
+  plan(genres.join(','), '');
+  plan(genres.join('|'), '');
+
+  const skip = new Set([...exclude, ...(like ? [String(like.id)] : [])]);
+  const found = new Map();
+  const add = (results, bonus) => (results || []).forEach((m) => {
+    if (!m.poster_path || skip.has(String(m.id)) || found.has(m.id)) return;
+    const fit = tagMatch(m.id, wants);
+    found.set(m.id, { id: m.id, recommended: !!like && bonus === 0.4, score: (fit === null ? 0.4 : fit) + bonus + Math.log10(1 + (m.vote_count || 0)) * 0.05 });
+  });
+  add(recs && recs.results, 0.4);
+  let searched = 0;
+  for (let i = 0; i < tries.length && searched < FIND_CANDIDATES; i += 1) {
+    const data = await tmdb(env, '/discover/movie', tries[i], 3600).catch(() => null);
+    const results = (data && data.results) || [];
+    searched += results.length;
+    add(results, 0.3 - i * 0.1);
+  }
+  const ranked = [...found.values()].sort((a, b) => b.score - a.score);
+  // Recommendations may not be on the person's services (only their details
+  // tell), while searched films are. So both kinds get a closer look, best
+  // first, rather than recommendations filling every place.
+  const recommended = ranked.filter((c) => c.recommended).slice(0, FIND_MATCHES);
+  const searchedFilms = ranked.filter((c) => !c.recommended).slice(0, FIND_CANDIDATES);
+  return ranked.filter((c) => recommended.includes(c) || searchedFilms.includes(c));
+}
+
+async function handleFind(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body) return json({ error: 'bad-request' }, 400);
+  const text = String(body.text || '').replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return json({ error: 'bad-request' }, 400);
+  if (text.length > FIND_MAX_CHARS) return json({ error: 'too-long', max: FIND_MAX_CHARS }, 400);
+  const services = cleanAnswers({ services: body.services }).services;
+  const rules = { kids: body.kids === true, adultsOnly: false, services, runtimeCap: null };
+
+  // 1. A title: looked up on TMDB, free.
+  const asked = titleAndYear(text);
+  const titled = (await filmsTitled(env, asked.title, asked.year)).slice(0, 3);
+  if (titled.length) {
+    const cards = (await findCards(env, titled, services)).map(({ d }) => findCard(d, services));
+    if (cards.length) return json({ query: text, byTitle: true, guesses: cards, matches: [], cost: { usd: 0, tokens: 0, calls: 0 } });
+  }
+
+  // 2. A description: the same checks as a round, then one Ember call.
+  const { ip, key } = await visitorKey(request, env);
+  const record = await readRecord(env, key);
+  const perDay = setting(env, 'FINDS_PER_DAY', 30);
+  if ((record.finds || 0) >= perDay) return json({ error: 'limit', findsLeft: 0 }, 429);
+  const globalKey = `gf:${today()}`;
+  const globalUsed = Number(await env.USAGE.get(globalKey)) || 0;
+  if (globalUsed >= setting(env, 'DAILY_FIND_CAP', 800)) return json({ error: 'busy' }, 429);
+  if ((await readSpend(env)) + FIND_RESERVE_USD >= budgetLimit(env)) return json({ error: 'budget', budget: await budgetView(env) }, 429);
+  if (!record.human) {
+    if (!(await isHuman(env, body.turnstileToken, ip))) return json({ error: 'human-check' }, 403);
+    record.human = true;
+  }
+
+  const trace = newTrace('find');
+  let answer = null;
+  try {
+    const reply = await ember(env, {
+      messages: [
+        { role: 'system', content: FIND_SYSTEM },
+        { role: 'user', content: JSON.stringify({ description: text, kids_watching: rules.kids }) },
+      ],
+      response_format: { type: 'json_schema', json_schema: FIND_SCHEMA },
+      reasoning_effort: FIND_REASONING,
+    });
+    addUsage(trace, reply);
+    trace.steps.push({ kind: 'final', tokens: reply.tokens });
+    answer = JSON.parse(reply.message.content);
+  } catch (err) {
+    console.error(`find: Ember failed: ${err.message}`);
+    trace.fallback = String(err.message).slice(0, 80);
+  }
+
+  // 3. Only films TMDB knows reach the page.
+  const guesses = [];
+  let invented = 0;
+  let wants = cleanWants(null);
+  if (answer) {
+    const named = (Array.isArray(answer.titles) ? answer.titles : []).slice(0, FIND_GUESSES)
+      .filter((g) => g && typeof g.title === 'string' && g.title.trim());
+    const checked = await Promise.all(named.map((g) => filmsTitled(env, g.title.slice(0, 120), Number.isInteger(g.year) ? g.year : 0)));
+    const seen = new Set();
+    named.forEach((g, i) => {
+      const m = checked[i][0];
+      if (!m) { invented += 1; return; }
+      if (seen.has(m.id)) return;
+      seen.add(m.id);
+      guesses.push({ id: m.id, why: String(g.why || '').trim().slice(0, 80) });
+    });
+    wants = cleanWants(answer.wants);
+  }
+  const guessCards = await findCards(env, guesses, services);
+  const guessesOut = guessCards.map(({ f, d }) => findCard(d, services, { why: f.why }));
+
+  // 4. More films, only when they help:
+  //    - nothing named: films like what was described, on the person's services;
+  //    - one film named, not on their services: similar films that are.
+  //    Two or more named, or the one found is theirs: nothing more.
+  let like = null;
+  let notYours = false;
+  let more = [];
+  if (!answer) {
+    // Ember is down: TMDB's own search on the words still finds something.
+    const data = await tmdb(env, '/search/movie', { query: text.slice(0, 100), include_adult: 'false', language: 'en-US' }, 3600).catch(() => null);
+    more = ((data && data.results) || []).filter((m) => m.poster_path).slice(0, FIND_CANDIDATES).map((m) => ({ id: m.id }));
+  } else if (!guessesOut.length && saysSomething(wants)) {
+    like = wants.likeTitle ? (await filmsTitled(env, wants.likeTitle, 0))[0] || null : null;
+    more = await filmsLike(env, wants, rules, [], like);
+  } else if (guessesOut.length === 1 && services.length && !guessesOut[0].where.mine.length) {
+    const top = guessCards[0].d;
+    const t = tagsFor(top.id);
+    const similar = {
+      ...cleanWants(null),
+      // Its two most telling genres: "drama" only when it has nothing more specific.
+      genres: (() => {
+        const all = (top.genres || []).map((g) => g.name.toLowerCase()).filter((g) => GENRE_IDS[g]);
+        return (all.length > 1 ? all.filter((g) => g !== 'drama') : all).slice(0, 2);
+      })(),
+      moods: t ? MOODS.filter((m) => t.moods[m] >= 2) : [],
+      tones: t ? t.tones : [],
+    };
+    like = { id: top.id, title: top.title };
+    notYours = true;
+    more = await filmsLike(env, similar, rules, [String(top.id)], like);
+  }
+
+  // Kids get G or PG, and these extra films must be on the person's services.
+  const matchesOut = (await findCards(env, more, services))
+    .filter(({ d }) => !rules.kids || ['G', 'PG'].includes(usCertificate(d)))
+    .map(({ d }) => findCard(d, services))
+    .filter((c) => !services.length || c.where.mine.length)
+    .slice(0, FIND_MATCHES);
+
+  trace.costUsd = costUsd(trace);
+  record.finds = (record.finds || 0) + 1;
+  const at = new Date().toISOString();
+  await Promise.all([
+    writeRecord(env, key, record),
+    env.USAGE.put(globalKey, String(globalUsed + 1), { expirationTtl: TWO_DAYS }),
+    addSpend(env, trace.costUsd),
+    // The words searched and what came back. No services, no visitor id.
+    env.USAGE.put(`find:${at}:${randomId(6)}`, JSON.stringify({
+      at, text, outcome: answer ? 'served' : 'no-ember', invented, wants,
+      guesses: guessesOut.map((c) => c.id), matches: matchesOut.map((c) => c.id), trace,
+    }), { expirationTtl: LOG_TTL }),
+  ]);
+  await bumpStats(env, (s) => { s.finds = (s.finds || 0) + 1; });
+  return json({
+    query: text,
+    byTitle: false,
+    guesses: guessesOut,
+    matches: matchesOut,
+    like: like ? like.title : '',
+    notYours, // the one film found is not on their services: these are similar ones that are
+    findsLeft: Math.max(0, perDay - record.finds),
+    cost: { usd: trace.costUsd, tokens: trace.tokens, calls: trace.calls },
+  });
 }
 
 export default {
@@ -2183,6 +2552,7 @@ export default {
       if (route === 'GET /api/admin/feedback') return await handleAdminFeedback(request, env);
       if (route === 'GET /api/stats') return await handleStats(env);
       if (route === 'POST /api/usage/request') return await handleUsageRequest(request, env);
+      if (route === 'POST /api/find') return await handleFind(request, env);
 
       const party = url.pathname.match(/^\/api\/party\/([a-z0-9]+)(\/(join|round|votes|replace|share|feedback))?$/);
       if (party) {
