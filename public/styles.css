@@ -1081,3 +1081,39 @@ textarea { font-size: 16px; resize: vertical; }
 @media (max-width: 480px) {
   #start-over { display: none; }
 }
+
+/* ---------- Where to watch: a row of app icons ---------- */
+
+.apps { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 12px 14px; }
+.app {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 52px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.app-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  overflow: hidden;
+  font: 700 18px/1 var(--mb-font-display);
+  color: var(--ink);
+  background: var(--mb-ground-raised, #1c1c22);
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+}
+.app-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.app-kind { font-size: 12px; line-height: 1.2; white-space: nowrap; }
+.app--yours .app-icon { border: 2px solid var(--accent); box-shadow: 0 0 0 3px rgba(229, 24, 43, 0.25); }
+.app--yours .app-kind { color: var(--ink); font-weight: 600; }
+a.app:hover .app-icon { transform: translateY(-1px); }
+a.app:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 12px; }
+.apps--compact { gap: 8px; margin-top: 6px; }
+.apps--compact .app { min-width: 0; }
+.apps--compact .app-icon { width: 30px; height: 30px; font-size: 13px; border-radius: 8px; }
+.apps--compact .app--yours .app-icon { box-shadow: none; }

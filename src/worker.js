@@ -524,6 +524,7 @@ function shapePick(details, party, extra) {
     fits: [],
     byEmber: false,
     watch: whereToWatch(details, party),
+    apps: watchApps(details),
     trailerUrl: trailer ? `https://www.youtube.com/watch?v=${trailer.key}` : '',
     ...extra,
   };
@@ -2253,6 +2254,44 @@ async function filmsTitled(env, title, year) {
     .sort((a, b) => (year ? Math.abs(yearOf(a) - year) - Math.abs(yearOf(b) - year) : 0) || (b.popularity || 0) - (a.popularity || 0));
 }
 
+// Every app a film can be watched on in the US, with its logo, for the row of
+// app icons on each card: included with a subscription first, then free,
+// then rent or buy. The page marks the ones the viewer has. Variants of an
+// app already listed ("Netflix Standard with Ads") and channels sold inside
+// another app ("Paramount+ Amazon Channel") are left out.
+const APP_KINDS = ['flatrate', 'free', 'ads', 'rent', 'buy'];
+const MAX_APPS = 8;
+function watchApps(details) {
+  const region = details['watch/providers'] && details['watch/providers'].results && details['watch/providers'].results[REGION];
+  if (!region) return [];
+  const byId = new Map();
+  for (const kind of APP_KINDS) {
+    for (const p of region[kind] || []) {
+      if (!p || !p.provider_id || !p.provider_name) continue;
+      const seen = byId.get(p.provider_id);
+      if (seen) {
+        if (seen.kind === 'rent' && kind === 'buy') seen.kind = 'rent-buy';
+        continue;
+      }
+      byId.set(p.provider_id, {
+        id: p.provider_id,
+        name: p.provider_name,
+        logo: p.logo_path ? `${TMDB_IMAGE}/w92${p.logo_path}` : '',
+        kind: kind === 'flatrate' ? 'stream' : kind,
+        order: APP_KINDS.indexOf(kind) * 1000 + (Number(p.display_priority) || 999),
+      });
+    }
+  }
+  const all = [...byId.values()];
+  const names = all.map((a) => a.name);
+  return all
+    .filter((a) => !(/ channel$/i.test(a.name) && all.length > 1))
+    .filter((a) => !(/with ads$/i.test(a.name) && names.some((n) => n !== a.name && a.name.startsWith(n))))
+    .sort((a, b) => a.order - b.order)
+    .slice(0, MAX_APPS)
+    .map(({ order, ...app }) => app);
+}
+
 // Where one film streams, for someone with these services: theirs first,
 // then other subscriptions, then rent or buy, with JustWatch's link.
 function availability(details, services) {
@@ -2265,6 +2304,7 @@ function availability(details, services) {
     others: flatrate.filter((p) => !services.includes(p.provider_id)).map((p) => p.provider_name).slice(0, 4),
     rentOrBuy: paid.slice(0, 3),
     url: (region && region.link) || '',
+    apps: watchApps(details),
   };
 }
 
