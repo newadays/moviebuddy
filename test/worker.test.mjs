@@ -1214,6 +1214,25 @@ await test('find: services never leave a film out; they only mark which apps are
   assert.ok(like.data.matches.every((c) => !c.where.mine.length), 'shown though none is on Prime Video');
 });
 
+await test('find: "Films like that" keeps the best matches and shows them newest first; guesses stay best first', async () => {
+  const e = env();
+  mock.find = () => ({ titles: [], wants: { genres: ['thriller'], moods: [], tones: ['tense'], keywords: [] } });
+  const before = await find(e, { text: 'something tense' });
+  // Release dates out of order: the newest is not the best match.
+  mock.film = (id) => ({ release_date: `${2000 + ((id * 7) % 25)}-0${1 + (id % 9)}-15` });
+  const { data } = await find(e, { text: 'something tense again' });
+  assert.deepEqual(data.matches.map((c) => c.id).sort(), before.data.matches.map((c) => c.id).sort(), 'the same best matches');
+  const dates = data.matches.map((c) => `${2000 + ((Number(c.id) * 7) % 25)}-0${1 + (Number(c.id) % 9)}`);
+  assert.deepEqual(dates, [...dates].sort().reverse(), 'newest first');
+  assert.ok(data.matches[0].meta.startsWith(dates[0].slice(0, 4)));
+
+  // Named films stay in the order of how likely each is the one meant.
+  mock.find = () => ({ titles: [{ title: 'Film 130', year: 0, why: 'older' }, { title: 'Film 102', year: 0, why: 'newer' }], wants: {} });
+  mock.film = (id) => ({ release_date: id === 102 ? '2024-01-01' : '2001-01-01' });
+  const named = await find(e, { text: 'that heist one' });
+  assert.deepEqual(named.data.guesses.map((c) => c.id), ['130', '102']);
+});
+
 await test('find: too few words to go on ("I\'m trying to find a movie where") asks for more, with no search', async () => {
   const e = env();
   mock.find = () => ({ titles: [], wants: { genres: [], moods: [], tones: [], keywords: [] } });
