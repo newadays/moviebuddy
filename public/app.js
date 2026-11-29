@@ -320,17 +320,30 @@ const state = {
 // "What should we call you?": asked once per device
 // ---------------------------------------------------------------------------
 //
-// A pop-up before the first search, mic press or recommendation: a first
-// name, or stay anonymous. The answer is kept in this browser, so a refresh
-// or a later visit never asks again, and the Worker counts this device once
-// (POST /api/hello). It is the same form the recommendation flows used to
-// ask as a step.
+// A pop-up when a new device first arrives: a first name, or stay
+// anonymous. Closed without an answer, it comes back before the first
+// search, mic press or recommendation. The answer is kept in this browser,
+// so a refresh or a later visit never asks again, and the Worker counts this
+// device once (POST /api/hello). It is the same form the recommendation
+// flows used to ask as a step.
 
 function needsIntro() {
   return !profile.name && !profile.anonymous && !sampleMode;
 }
 
 let introNext = null;
+
+// Counts this device once. A failed send is tried again on the next visit.
+function sayHello() {
+  if (sampleMode) return;
+  api('/hello', { mid: profile.id, name: profile.name || '', showOnWall: !!profile.name && profile.showMe !== false })
+    .then(({ status }) => {
+      if (status !== 200 && status !== 429) return;
+      profile = { ...profile, hello: true };
+      writeStore(PROFILE_KEY, profile);
+    })
+    .catch(() => {});
+}
 
 function introDialog() {
   let dialog = document.getElementById('intro');
@@ -372,8 +385,17 @@ function introDialog() {
   dialog.querySelector('#intro-anon').addEventListener('click', () => finishIntro({ name: '', showMe: false }));
   // Escape or a tap outside: not now. Nothing is saved, so it asks next time.
   dialog.addEventListener('cancel', () => { introNext = null; });
-  dialog.addEventListener('click', (event) => { if (event.target === dialog) { introNext = null; dialog.close(); } });
+  dialog.addEventListener('click', (event) => { if (event.target === dialog) { introNext = null; closeIntro(); } });
   return dialog;
+}
+
+// Older browsers (Safari before 15.4) have no <dialog>: the same box is
+// shown as a plain overlay instead.
+function closeIntro() {
+  const dialog = document.getElementById('intro');
+  if (!dialog) return;
+  if (typeof dialog.close === 'function') { if (dialog.open) dialog.close(); } else dialog.removeAttribute('open');
+  dialog.classList.remove('intro--plain');
 }
 
 function openIntro(next, options = {}) {
@@ -383,7 +405,12 @@ function openIntro(next, options = {}) {
     ? `${options.host} invited you to pick a film together. Your friends see this next to your votes, or "Guest" if you stay anonymous.`
     : 'Just a first name, or stay anonymous. It helps us count who uses Movie Buddy.';
   dialog.querySelector('#intro-error').textContent = '';
-  if (!dialog.open) dialog.showModal();
+  if (typeof dialog.showModal === 'function') {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    dialog.setAttribute('open', '');
+    dialog.classList.add('intro--plain');
+  }
   dialog.querySelector('#intro-name').focus();
 }
 
@@ -392,10 +419,8 @@ function finishIntro({ name, showMe }) {
   writeStore(PROFILE_KEY, profile);
   state.name = name;
   state.showMe = showMe;
-  const dialog = document.getElementById('intro');
-  if (dialog && dialog.open) dialog.close();
-  // Counted once per device; a failed send is not retried.
-  api('/hello', { mid: profile.id, name, showOnWall: !!name && showMe }).catch(() => {});
+  closeIntro();
+  sayHello();
   const next = introNext;
   introNext = null;
   if (next) next();
@@ -2758,6 +2783,10 @@ async function start() {
     render();
   } else if (id) await openParty(id);
   else render({ focus: false });
+  // A new device: ask its name as it arrives (an invite asks in openParty).
+  if (!id && needsIntro()) openIntro(null);
+  // A device that gave a name before the pop-up existed: count it once.
+  else if (!sampleMode && !needsIntro() && !profile.hello) sayHello();
   loadWall().then(() => { if (state.screen === 'home') render({ focus: false }); });
   loadNerds();
   // Posters fill the home page's film tiles and the waiting screen.
