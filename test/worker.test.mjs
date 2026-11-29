@@ -1119,7 +1119,7 @@ await test('find: a description is one cheap Ember call, and only films TMDB kno
   assert.deepEqual(data.guesses.map((c) => ({ id: c.id, why: c.why })), [{ id: '102', why: 'heist that goes wrong' }]);
   // It is on your Netflix, so nothing else is added.
   assert.deepEqual(data.guesses[0].where.mine.map((m) => m.name), ['Netflix']);
-  assert.deepEqual({ matches: data.matches.length, notYours: data.notYours }, { matches: 0, notYours: false });
+  assert.deepEqual({ matches: data.matches.length, vague: data.vague }, { matches: 0, vague: false });
   assert.ok(!calls.tmdb.some((c) => c.startsWith('/3/discover')));
   assert.deepEqual({ calls: data.cost.calls, usd: data.cost.usd, left: data.findsLeft }, { calls: 1, usd: 0.00014, left: 29 });
   // Kept for the trace and the budget: the words, not the services or the visitor.
@@ -1195,30 +1195,31 @@ await test('find: "a funny heist" needs every genre and the plot keyword, and lo
   assert.deepEqual(searches(), [['35,80', '10051'], ['35|80', '10051'], ['35,80', null], ['35|80', null]]);
 });
 
-await test('find: one film found but not on your services brings similar films that are', async () => {
+await test('find: services never leave a film out; they only mark which apps are yours', async () => {
   const e = env();
-  // Film 102 streams on Netflix and Max; this person has Prime Video, which carries the 700s.
-  mock.film = (id) => (id >= 700 ? { 'watch/providers': { results: { US: { link: 'https://jw.example', flatrate: [{ provider_id: 9, provider_name: 'Amazon Prime Video' }] } } } } : {});
+  // Film 102 streams on Netflix and Max; this person has only Prime Video.
   const { data } = await find(e, { text: 'a tense heist that goes wrong', services: [9] });
-  assert.deepEqual(data.guesses.map((c) => c.id), ['102']);
-  assert.deepEqual(data.guesses[0].where.others, ['Netflix', 'Max']);
-  assert.deepEqual({ notYours: data.notYours, like: data.like }, { notYours: true, like: 'Film 102' });
-  assert.equal(data.matches.length, 6);
-  assert.ok(data.matches.every((c) => Number(c.id) >= 700 && c.where.mine[0].name === 'Amazon Prime Video'), 'its recommendations, on your Prime Video');
-  // Its recommendations are not on your services, but searched films are:
-  // those are shown, found by its most telling genre (thriller, not drama).
+  assert.deepEqual(data.guesses.map((c) => c.id), ['102'], 'the film named is the answer');
+  assert.deepEqual({ mine: data.guesses[0].where.mine, others: data.guesses[0].where.others }, { mine: [], others: ['Netflix', 'Max'] });
+  assert.equal(data.matches.length, 0, 'no other films in its place');
+  assert.equal(data.notYours, undefined);
+  // Nothing named: films like the description, from every film. The search
+  // is not limited to the person's services, and none is left out for that.
   calls.tmdb.length = 0;
-  mock.film = (id) => ({
-    ...(id === 102 ? { genres: [{ id: 18, name: 'Drama' }, { id: 53, name: 'Thriller' }] } : {}),
-    ...(id >= 700 || id === 102 ? {} : { 'watch/providers': { results: { US: { link: 'https://jw.example', flatrate: [{ provider_id: 9, provider_name: 'Amazon Prime Video' }] } } } }),
-  });
-  const searched = await find(e, { text: 'a tense heist that goes wrong', services: [9] });
-  assert.equal(searched.data.matches.length, 6);
-  assert.ok(searched.data.matches.every((c) => Number(c.id) < 700));
-  assert.equal(new URL('https://x' + calls.tmdb.find((c) => c.startsWith('/3/discover'))).searchParams.get('with_genres'), '53');
-  // With no services chosen there is nothing to compare, so nothing is added.
-  const none = await find(e, { text: 'a tense heist that goes wrong', services: [] });
-  assert.deepEqual({ matches: none.data.matches.length, notYours: none.data.notYours }, { matches: 0, notYours: false });
+  mock.find = () => ({ titles: [], wants: { genres: ['thriller'], moods: [], tones: ['tense'], keywords: [] } });
+  const like = await find(e, { text: 'something tense', services: [9] });
+  const discover = calls.tmdb.filter((c) => c.startsWith('/3/discover')).map((c) => new URL('https://x' + c).searchParams);
+  assert.ok(discover.length && discover.every((q) => !q.get('with_watch_providers') && !q.get('watch_region')));
+  assert.equal(like.data.matches.length, 6);
+  assert.ok(like.data.matches.every((c) => !c.where.mine.length), 'shown though none is on Prime Video');
+});
+
+await test('find: too few words to go on ("I\'m trying to find a movie where") asks for more, with no search', async () => {
+  const e = env();
+  mock.find = () => ({ titles: [], wants: { genres: [], moods: [], tones: [], keywords: [] } });
+  const { data } = await find(e, { text: 'I\'m trying to find a movie where' });
+  assert.deepEqual({ vague: data.vague, guesses: data.guesses.length, matches: data.matches.length }, { vague: true, guesses: 0, matches: 0 });
+  assert.ok(!calls.tmdb.some((c) => c.startsWith('/3/discover')));
 });
 
 await test('rounds ask Ember for low reasoning: Meta\'s default is max, billed as output', async () => {
