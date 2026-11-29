@@ -925,6 +925,7 @@ textarea { font-size: 16px; resize: vertical; }
   transition: border-color 0.15s;
 }
 .find-box:focus-within { border-color: var(--mb-line-control, var(--ink)); }
+.find-note { margin: 6px 2px 0; }
 .find-input {
   width: 100%;
   min-height: 56px;
