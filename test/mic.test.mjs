@@ -70,4 +70,14 @@ assert.ok(span(loud) > 1, 'speech trace is tall');
 assert.ok(loud.every((v) => v >= -1 && v <= 1));
 console.log('ok   mic trace: raw signal on desktops, speech activity on phones; traces stay in range');
 
-console.log('\n2 tests passed');
+
+// Words that trail off keep the mic listening, and are not searched yet.
+for (const words of ["I'm trying to find a movie where", 'the one with the', 'a film about um', 'something starring']) {
+  assert.equal(page.soundsUnfinished(words), true, `${words}: unfinished`);
+}
+for (const words of ['Jaws', 'the one with the shark', 'a funny heist movie under 2 hours', "the one where they're stuck in a loop", '']) {
+  assert.equal(page.soundsUnfinished(words), false, `${words || '(nothing)'}: finished`);
+}
+console.log('ok   mic: words that trail off ("…a movie where") wait for more');
+
+console.log('\n3 tests passed');

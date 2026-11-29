@@ -2363,8 +2363,8 @@ async function keywordIds(env, words) {
   }).filter(Boolean))];
 }
 
-// "Films like that": TMDB's search on the person's services with what they
-// asked for, plus TMDB's recommendations for a film named, ranked by how well
+// "Films like that": TMDB's search across every film for what they asked
+// for, whatever service it is on (each card then shows where it streams), plus TMDB's recommendations for a film named, ranked by how well
 // each film's catalog tags match the moods and tones asked for.
 //
 // Strictest first: every genre named together with a plot keyword (a funny
@@ -2376,11 +2376,6 @@ async function filmsLike(env, wants, rules, exclude, like) {
   if (wants.yearFrom) base['primary_release_date.gte'] = `${wants.yearFrom}-01-01`;
   if (wants.yearTo) base['primary_release_date.lte'] = `${wants.yearTo}-12-31`;
   if (wants.maxMinutes) base['with_runtime.lte'] = wants.maxMinutes;
-  if (rules.services.length) {
-    base.with_watch_providers = rules.services.join('|');
-    base.watch_region = REGION;
-    base.with_watch_monetization_types = 'flatrate';
-  }
   const genres = wants.genres.map((g) => GENRE_IDS[g]);
   const [keywords, recs] = await Promise.all([
     keywordIds(env, wants.keywords || []),
@@ -2414,9 +2409,8 @@ async function filmsLike(env, wants, rules, exclude, like) {
     add(results, 0.3 - i * 0.1);
   }
   const ranked = [...found.values()].sort((a, b) => b.score - a.score);
-  // Recommendations may not be on the person's services (only their details
-  // tell), while searched films are. So both kinds get a closer look, best
-  // first, rather than recommendations filling every place.
+  // Both kinds get a closer look, best first, rather than recommendations
+  // filling every place.
   const recommended = ranked.filter((c) => c.recommended).slice(0, FIND_MATCHES);
   const searchedFilms = ranked.filter((c) => !c.recommended).slice(0, FIND_CANDIDATES);
   return ranked.filter((c) => recommended.includes(c) || searchedFilms.includes(c));
@@ -2493,12 +2487,10 @@ async function handleFind(request, env) {
   const guessCards = await findCards(env, guesses, services);
   const guessesOut = guessCards.map(({ f, d }) => findCard(d, services, { why: f.why }));
 
-  // 4. More films, only when they help:
-  //    - nothing named: films like what was described, on the person's services;
-  //    - one film named, not on their services: similar films that are.
-  //    Two or more named, or the one found is theirs: nothing more.
+  // 4. More films only when nothing was named: films like what was
+  //    described, from every film, whatever service it is on. A film that
+  //    was named is the answer; its card shows where it streams.
   let like = null;
-  let notYours = false;
   let more = [];
   if (!answer) {
     // Ember is down: TMDB's own search on the words still finds something.
@@ -2507,30 +2499,17 @@ async function handleFind(request, env) {
   } else if (!guessesOut.length && saysSomething(wants)) {
     like = wants.likeTitle ? (await filmsTitled(env, wants.likeTitle, 0))[0] || null : null;
     more = await filmsLike(env, wants, rules, [], like);
-  } else if (guessesOut.length === 1 && services.length && !guessesOut[0].where.mine.length) {
-    const top = guessCards[0].d;
-    const t = tagsFor(top.id);
-    const similar = {
-      ...cleanWants(null),
-      // Its two most telling genres: "drama" only when it has nothing more specific.
-      genres: (() => {
-        const all = (top.genres || []).map((g) => g.name.toLowerCase()).filter((g) => GENRE_IDS[g]);
-        return (all.length > 1 ? all.filter((g) => g !== 'drama') : all).slice(0, 2);
-      })(),
-      moods: t ? MOODS.filter((m) => t.moods[m] >= 2) : [],
-      tones: t ? t.tones : [],
-    };
-    like = { id: top.id, title: top.title };
-    notYours = true;
-    more = await filmsLike(env, similar, rules, [String(top.id)], like);
   }
 
-  // Kids get G or PG, and these extra films must be on the person's services.
+  // Kids get G or PG. Services never leave a film out: they only mark which
+  // apps on each card are yours.
   const matchesOut = (await findCards(env, more, services))
     .filter(({ d }) => !rules.kids || ['G', 'PG'].includes(usCertificate(d)))
     .map(({ d }) => findCard(d, services))
-    .filter((c) => !services.length || c.where.mine.length)
     .slice(0, FIND_MATCHES);
+  // Nothing named and nothing asked for: the words were too few to go on
+  // ("I'm trying to find a movie where"). The page asks for more.
+  const vague = !!answer && !guessesOut.length && !saysSomething(wants);
 
   trace.costUsd = costUsd(trace);
   record.finds = (record.finds || 0) + 1;
@@ -2552,7 +2531,7 @@ async function handleFind(request, env) {
     guesses: guessesOut,
     matches: matchesOut,
     like: like ? like.title : '',
-    notYours, // the one film found is not on their services: these are similar ones that are
+    vague,
     findsLeft: Math.max(0, perDay - record.finds),
     cost: { usd: trace.costUsd, tokens: trace.tokens, calls: trace.calls },
   });

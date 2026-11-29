@@ -767,7 +767,7 @@ function servicesBlock() {
             <button type="button" class="link-button home-edit" data-action="find-services" aria-expanded="${open}">${label}</button>
           </div>
           ${chips}
-          ${picked.length ? '<p class="small muted home-note">Searches and recommendations put your services first.</p>' : ''}
+          ${picked.length ? '<p class="small muted home-note">Every film shows which of these has it. Recommendations stick to them.</p>' : ''}
         </section>`;
 }
 
@@ -1691,7 +1691,7 @@ function findScreen() {
   if (f.loading) {
     body = `
       <div class="find-busy" aria-busy="true">
-        <p class="muted" style="margin:0" role="status">Looking across ${myServices().length ? 'your' : 'every'} streaming service…</p>
+        <p class="muted" style="margin:0" role="status">Looking for it, then where it streams…</p>
         <div id="human-check" style="display:flex;justify-content:center"></div>
       </div>`;
   } else if (r) {
@@ -1703,12 +1703,14 @@ function findScreen() {
       parts.push(`<h2 class="find-head">${head}</h2><div class="recs">${guesses.map(findCard).join('')}</div>`);
     }
     if (matches.length) {
-      // The one film found isn't on your services: these are similar ones that are.
-      const head = r.notYours ? `${esc(r.like)} isn't on your services. Similar films you have`
-        : `${r.like ? `Films like ${esc(r.like)}` : 'Films like that'}${myServices().length ? ' on your services' : ''}`;
+      const head = r.like ? `Films like ${esc(r.like)}` : 'Films like that';
       parts.push(`<h2 class="find-head">${head}</h2><div class="recs">${matches.map(findCard).join('')}</div>`);
     }
-    if (!parts.length) parts.push('<p class="muted" style="margin:0">Nothing matched. Try other words: an actor, a year, or a scene you remember.</p>');
+    if (!parts.length && r.vague) {
+      parts.push(`<div class="find-more"><p class="find-more__title">Tell me a bit more</p><p class="muted">“${esc(r.query)}” isn't enough to go on yet. Add what happens in it, who's in it, or roughly when it came out.</p></div>`);
+    } else if (!parts.length) {
+      parts.push('<p class="muted" style="margin:0">Nothing matched. Try other words: an actor, a year, or a scene you remember.</p>');
+    }
     const cost = r.byTitle
       ? 'Found by title on TMDB: no Muse Ember call.'
       : r.cost && r.cost.calls
@@ -1790,11 +1792,13 @@ async function runFind(raw) {
 // the box, so a misheard word can be fixed and searched again.
 const MIC_TRACES = 14; // how many recent traces are drawn over each other
 const MIC_POINTS = 120; // points across one trace
-const MIC_PAUSE_MS = 1600; // this long without new words ends listening
+const MIC_PAUSE_MS = 2000; // this long without new words ends listening
+const MIC_PAUSE_UNFINISHED_MS = 4500; // longer when the words trail off ("…a movie where")
 const MIC_GIVE_UP_MS = 10000; // this long without any words stops the mic
 const MIC_QUIET_MS = 4500; // this long without sound shows a hint
 const mic = {
-  rec: null, step: '', words: '', autoSearch: true,
+  rec: null, step: '', words: '', autoSearch: true, forceSearch: false,
+  carry: '', // unfinished words from the last listen, added to by the next
   startedAt: 0, lastSound: 0, lastWord: 0,
   level: 0, target: 0, traces: [], frame: 0,
   ctx: null, stream: null, analyser: null, buf: null, live: false,
@@ -1931,23 +1935,28 @@ function paintScope(canvas, traces) {
 // Move the steps along, and end listening when the talking is over.
 function micTick(now) {
   if (!mic.rec || mic.step === 'starting') return;
-  if (mic.words && now - mic.lastWord > MIC_PAUSE_MS) { mic.rec.stop(); return; }
+  const pause = soundsUnfinished(mic.words) ? MIC_PAUSE_UNFINISHED_MS : MIC_PAUSE_MS;
+  if (mic.words && now - mic.lastWord > pause) { mic.rec.stop(); return; }
   if (!mic.words && now - mic.startedAt > MIC_GIVE_UP_MS) {
     state.find.micNote = MIC_ERRORS['no-speech'];
     mic.rec.abort();
     return;
   }
-  if (mic.words || now - mic.lastSound < 600) setMicStep('hearing');
+  if ((mic.words && mic.words !== mic.carried) || now - mic.lastSound < 600) setMicStep('hearing');
   else if (now - Math.max(mic.startedAt, mic.lastSound) > MIC_QUIET_MS) setMicStep('quiet');
   else setMicStep('ready');
 }
 
 function toggleMic() {
-  if (mic.rec) { mic.rec.stop(); return; } // with words, ending searches them
+  if (mic.rec) { mic.forceSearch = true; mic.rec.stop(); return; } // pressed to finish: search what was heard
   const Speech = speechApi(window);
   if (!micOk || !Speech) return;
   // Put the phone keyboard away: the words are coming by voice.
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  // Carry on from unfinished words, if they are still what's in the box.
+  const box = document.getElementById('find-input');
+  const carry = mic.carry && box && box.value.trim() === mic.carry ? mic.carry : '';
+  mic.carry = '';
   const rec = new Speech();
   rec.lang = 'en-US';
   rec.interimResults = true;
@@ -1956,6 +1965,7 @@ function toggleMic() {
   const listening = () => {
     if (mic.rec !== rec || mic.step !== 'starting') return;
     mic.startedAt = performance.now();
+    if (mic.words) mic.lastWord = mic.startedAt; // carried-over words: the pause starts now
     setMicStep('ready');
   };
   rec.onstart = listening;
@@ -1967,8 +1977,9 @@ function toggleMic() {
   rec.onresult = (event) => {
     if (mic.rec !== rec) return;
     listening();
-    const words = [...event.results].map((r) => r[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
-    if (!words) return;
+    const heard = [...event.results].map((r) => r[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
+    if (!heard) return;
+    const words = `${carry} ${heard}`.trim();
     mic.words = words.slice(0, MAX_FIND_CHARS);
     mic.lastWord = performance.now();
     mic.lastSound = mic.lastWord;
@@ -1985,10 +1996,19 @@ function toggleMic() {
   };
   rec.onend = () => {
     if (mic.rec !== rec) return;
-    const { words, autoSearch } = mic;
+    const { words, autoSearch, forceSearch } = mic;
     mic.rec = null;
     stopMeter();
     state.find.listening = false;
+    // It stopped mid-sentence ("…a movie where"): keep the words, and let the
+    // next press of the mic carry on from them, rather than search half a thought.
+    if (words && autoSearch && !forceSearch && soundsUnfinished(words)) {
+      mic.carry = words;
+      mic.step = '';
+      state.find.micNote = 'Sounds like there\'s more. Tap the mic to keep going, or press Find.';
+      setMicUi();
+      return;
+    }
     if (words && autoSearch && !state.find.loading) {
       mic.step = 'done';
       state.find.micNote = '';
@@ -2002,7 +2022,7 @@ function toggleMic() {
   const AudioContextType = window.AudioContext || window.webkitAudioContext;
   // Made here, in the press itself, so Safari lets it play.
   const ctx = AudioContextType && micMeterOk(navigator) ? new AudioContextType() : null;
-  Object.assign(mic, { rec, step: 'starting', words: '', autoSearch: true, startedAt: performance.now(), lastSound: 0, lastWord: 0, ctx });
+  Object.assign(mic, { rec, step: 'starting', words: carry, carried: carry, autoSearch: true, forceSearch: false, startedAt: performance.now(), lastSound: 0, lastWord: 0, ctx });
   state.find.listening = true;
   state.find.micNote = '';
   setMicUi();

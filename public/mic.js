@@ -83,3 +83,14 @@ function speechTrace(level, seconds, points, rand = Math.random) {
   }
   return out;
 }
+
+// Does what was heard stop mid-sentence? "I'm trying to find a movie where"
+// does; "Jaws" and "the one with the shark" do not. Used to keep listening
+// through a pause, and not to search words that trail off.
+const TRAILING_WORDS = new Set(('where when who whose which that what the a an and or but with without about of in on at to for from '
+  + 'like is was were are its it\'s his her their my your this these those he she they there um uh er so because then if '
+  + 'called named by starring set').split(' '));
+function soundsUnfinished(words) {
+  const list = String(words || '').toLowerCase().replace(/[^a-z' ]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return list.length > 0 && TRAILING_WORDS.has(list[list.length - 1]);
+}
