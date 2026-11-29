@@ -311,7 +311,6 @@ const state = {
   usageFrom: 'home',
   usageNote: '',
   hostName: '',
-  makeOwn: false, // home page: the "Pick your own" choices are open
   filmOpen: -1, // home page: which film tile has its details open (tap or click)
   taste: null, // Just me: the films to rate and the ratings given (see newTaste)
   shared: null, // a shared three opened from /s/<id>: { id, share } or { id, gone: true }
@@ -374,7 +373,7 @@ function reset(screen, keepAddress) {
   Object.assign(state, {
     screen, mode: 'solo', answers: { mood: '', genres: [], time: '', services: myServices() }, kids: false, kidsChosen: false,
     partyId: '', mid: '', party: null, roundShown: 0, index: 0, votes: [],
-    chosenId: null, share: null, hostName: '', askName: !profile.name, makeOwn: false, filmOpen: -1,
+    chosenId: null, share: null, hostName: '', askName: !profile.name, filmOpen: -1,
     cardNote: null,
     taste: newTaste(),
     find: newFind(),
@@ -680,54 +679,75 @@ function picksBlock() {
 
 // "Pick your own": one giant button that opens the two ways to set up
 // the agent. Each choice starts the same flow as the buttons at the top.
-function makeOwnBlock() {
-  const open = state.makeOwn;
-  return `
-      <section class="own">
-        <button type="button" class="own-button" data-action="make-own" aria-expanded="${open}" aria-controls="own-choices">
-          Pick your own <span class="own-arrow" aria-hidden="true">${open ? '↓' : '→'}</span>
-        </button>
-        <div class="own-choices" id="own-choices"${open ? '' : ' hidden'}>
-          <button type="button" class="own-choice" data-action="start-solo">
-            <span class="own-choice__title">Just me <span aria-hidden="true">→</span></span>
-            <span class="own-choice__text">Your mood, your time and every service you subscribe to. The agent searches them all and finds three films for you in about a minute.</span>
-          </button>
-          <button type="button" class="own-choice" data-action="start-group">
-            <span class="own-choice__title">Watch with friends <span aria-hidden="true">→</span></span>
-            <span class="own-choice__text">Send one link. The agent searches across everyone's subscriptions for films the whole group can watch.</span>
-          </button>
-        </div>
-      </section>`;
-}
-
 function homeScreen() {
   const caption = profile.name
     ? `Welcome back, ${esc(profile.name)}. <button type="button" class="link-button" data-action="not-me">Not ${esc(profile.name)}?</button>`
-    : 'No account. About a minute each.';
+    : 'No account needed. About a minute.';
   return `
     <div class="wrap home">
       <section class="pitch">
-        <h1 tabindex="-1">Every subscription. <em>One search.</em></h1>
-        <p class="lede">Say or type the film you're after, even if you can't remember its name. Movie Buddy finds it and shows which of your streaming services has it. Or let the agent pick three for you, alone or with friends.</p>
-        ${findBlock()}
-        <div class="cta">
-          <button type="button" class="button button--primary" data-action="start-solo">Just me</button>
-          <button type="button" class="button" data-action="start-group">Watch with friends</button>
-          <small>${caption}</small>
+        <div class="pitch-head">
+          <h1 tabindex="-1">Your next movie night <em>Starts here.</em></h1>
+          <p class="lede">Find something specific, or let us pick for you.</p>
         </div>
+        <section class="home-part" aria-labelledby="find-title">
+          <h2 class="home-head" id="find-title">Find a movie</h2>
+          ${findBlock()}
+        </section>
+        <hr class="home-rule">
+        <section class="home-part" aria-labelledby="decide-title">
+          <h2 class="home-head" id="decide-title">Can't decide?</h2>
+          <div class="surprise">
+            <h3 class="surprise-title">${ICON_SPARKLE}Surprise me!</h3>
+            <p class="surprise-text">Let Movie Buddy find three great movies based on your preferences.</p>
+            <button type="button" class="button button--primary surprise-go" data-action="start-solo">Recommend 3 movies</button>
+            <p class="small muted surprise-more">Watching with friends? <button type="button" class="link-button surprise-link" data-action="start-group">Start a group</button></p>
+          </div>
+          <p class="small muted home-caption">${caption}</p>
+        </section>
+        ${servicesBlock()}
         ${wallBlock()}
       </section>
       ${picksBlock()}
-      ${makeOwnBlock()}
     </div>
     <section class="steps">
       <div class="wrap steps-grid">
-        <div class="step"><b>1</b><h2>Add your subscriptions</h2><p>Netflix, Max, Prime Video, whatever you pay for, plus your mood and your time.</p></div>
-        <div class="step"><b>2</b><h2>The agent searches them all</h2><p>One search across every service you have, for films released in the last two years.</p></div>
-        <div class="step"><b>3</b><h2>Swipe and watch</h2><p>Right if you would watch it. With friends, everyone votes in private and you see where you agree.</p></div>
+        <div class="step"><b>1</b><h2>Add your subscriptions</h2><p>Netflix, Max, Prime Video, whatever you pay for. Every search and pick starts with them.</p></div>
+        <div class="step"><b>2</b><h2>Say what you want</h2><p>A title, a scene you remember, or an actor. Or tell the agent your mood and let it pick three.</p></div>
+        <div class="step"><b>3</b><h2>Watch it where you have it</h2><p>Every film shows which of your services carries it. With friends, everyone votes in private.</p></div>
       </div>
     </section>`;
 }
+
+// The services this person pays for: chips, with Edit opening every service.
+// Shared by the home page and the search results.
+function servicesBlock() {
+  const chosen = myServices();
+  const open = state.find.pickServices;
+  const picked = services.filter((s) => chosen.includes(s.id));
+  let chips;
+  if (open) {
+    chips = `<div class="chips home-services" role="group" aria-label="Choose your streaming services">${services.map((s) => {
+      const on = chosen.includes(s.id);
+      return `<button type="button" class="chip chip--sm" aria-pressed="${on}" data-action="find-toggle-service" data-id="${s.id}">${esc(s.label)}${on ? ICON_CHECK : ''}</button>`;
+    }).join('')}</div>`;
+  } else if (picked.length) {
+    chips = `<ul class="chips home-services" aria-label="Your streaming services">${picked.map((s) => `<li class="chip chip--sm chip--mine">${esc(s.label)}${ICON_CHECK}</li>`).join('')}</ul>`;
+  } else {
+    chips = '<p class="muted home-none">None chosen yet. Add the ones you pay for, and every film shows whether you can watch it.</p>';
+  }
+  const label = open ? 'Done' : picked.length ? 'Edit' : 'Add';
+  return `
+        <section class="home-part" aria-labelledby="services-title">
+          <div class="home-head-row">
+            <h2 class="home-head" id="services-title">Your streaming services</h2>
+            <button type="button" class="link-button home-edit" data-action="find-services" aria-expanded="${open}">${label}</button>
+          </div>
+          ${chips}
+          ${picked.length ? '<p class="small muted home-note">Searches and recommendations put your services first.</p>' : ''}
+        </section>`;
+}
+
 function stepHeader() {
   // Just me numbers only the four real steps: the name, asked once, has no number.
   const list = state.mode === 'solo' ? steps().filter((s) => s !== 'name') : steps();
@@ -1543,9 +1563,9 @@ function goneScreen() {
 // land in the box, so a misheard word can be fixed before searching.
 
 const MAX_FIND_CHARS = 300;
-const FIND_EXAMPLES = ['the one where a guy relives the same day', 'a funny heist film under 2 hours', 'something like Knives Out'];
 const micOk = typeof micSupported === 'function' && micSupported(window, navigator);
 const ICON_MIC = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+const ICON_SPARKLE = '<svg aria-hidden="true" class="surprise-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M10 4c.6 3.6 2.4 5.4 6 6-3.6.6-5.4 2.4-6 6-.6-3.6-2.4-5.4-6-6 3.6-.6 5.4-2.4 6-6z"/><circle cx="18.5" cy="5" r="1.6"/></svg>';
 const ICON_FIND = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>';
 const MIC_ERRORS = {
   'not-allowed': 'The mic is blocked for this site. Allow it in your browser, or type instead.',
@@ -1578,45 +1598,29 @@ function micPanel() {
         <canvas class="find-scope" id="find-scope" aria-hidden="true"></canvas>
         <p class="find-step" id="find-step" role="status">${esc(on ? MIC_STEPS[mic.step] || '' : '')}</p>
         <button type="button" class="link-button find-link" data-action="find-mic">${esc(mic.words ? 'Done, search now' : 'Stop listening')}</button>
+        <p class="small muted find-privacy">Your browser turns speech into text (Google in Chrome, Apple in Safari). Movie Buddy only gets the words.</p>
       </div>`;
 }
 
 function findBlock() {
   const f = state.find;
-  const chosen = myServices();
-  const names = chosen.map((id) => (services.find((s) => s.id === id) || {}).label).filter(Boolean);
   const mic = micOk
     ? `<button type="button" class="find-mic${f.listening ? ' is-listening' : ''}" data-action="find-mic" aria-pressed="${f.listening}" aria-label="${f.listening ? 'Stop listening' : 'Say it instead of typing'}">${ICON_MIC}</button>`
     : '';
-  const examples = state.screen === 'home'
-    ? `<div class="find-examples"><span class="small muted">Try</span>${FIND_EXAMPLES.map((e, i) => `<button type="button" class="chip chip--sm" data-action="find-example" data-id="${i}">${esc(e)}</button>`).join('')}</div>`
-    : '';
-  const picker = f.pickServices
-    ? `<div class="chips find-services" role="group" aria-label="Your streaming services">${services.map((s) => {
-      const on = chosen.includes(s.id);
-      return `<button type="button" class="chip chip--sm" aria-pressed="${on}" data-action="find-toggle-service" data-id="${s.id}">${on ? ICON_CHECK : ''}${esc(s.label)}</button>`;
-    }).join('')}</div>`
-    : '';
-  const example = 'the one where a guy relives the same day';
   return `
     <form id="find-form" class="find" role="search" novalidate>
-      <label class="find-label" for="find-input">Find a film on your services</label>
-      <div class="find-bar">
-        <input id="find-input" class="text-input find-input" type="search" maxlength="${MAX_FIND_CHARS}" autocomplete="off" enterkeyhint="search"
-          placeholder="${esc(`${micOk ? 'Type or say it' : 'Name it or describe it'}: “${example}”`)}" value="${esc(f.text)}">
-        ${mic}
-        <button type="submit" class="button button--primary find-go" aria-label="Find"${f.loading ? ' disabled' : ''}>${ICON_FIND}<span>Find</span></button>
+      <label class="visually-hidden" for="find-input">Describe a movie, scene, or actor</label>
+      <div class="find-box">
+        <textarea id="find-input" class="find-input" rows="2" maxlength="${MAX_FIND_CHARS}" autocomplete="off" enterkeyhint="search" spellcheck="false"
+          placeholder="${micOk ? 'Describe a movie, scene, or actor… or tap the mic' : 'Describe a movie, scene, or actor…'}">${esc(f.text)}</textarea>
+        <div class="find-actions">
+          ${mic}
+          <button type="submit" class="find-go" aria-label="Find"${f.loading ? ' disabled' : ''}>${ICON_FIND}</button>
+        </div>
       </div>
       ${micOk ? micPanel() : ''}
       <p class="small find-status" id="find-status" role="status">${esc(findStatus())}</p>
-      ${examples}
-      <div class="find-options small">
-        <span class="muted">${names.length ? `Your services: ${esc(listNames(names))}` : 'Add your services to see which films are included for you.'}</span>
-        <button type="button" class="link-button find-link" data-action="find-services" aria-expanded="${f.pickServices}">${names.length ? 'Change' : 'Choose services'}</button>
-        <label class="check find-kids"><input type="checkbox" id="find-kids" data-action="find-kids"${f.kids ? ' checked' : ''}><span>Kids watching</span></label>
-      </div>
-      ${picker}
-      ${micOk ? '<p class="small muted find-privacy">The mic uses your browser\'s speech-to-text (Google\'s in Chrome, Apple\'s in Safari). Movie Buddy only receives the words.</p>' : ''}
+      <label class="check small find-kids"><input type="checkbox" id="find-kids" data-action="find-kids"${f.kids ? ' checked' : ''}><span>Kids watching: family films only</span></label>
     </form>`;
 }
 
@@ -1688,10 +1692,11 @@ function findScreen() {
   }
   return `
     <section class="screen screen--results find-page">
-      <h1 class="title title--small" tabindex="-1">Find a film</h1>
+      <h1 class="title title--small" tabindex="-1">Find a movie</h1>
       ${findBlock()}
       ${f.error ? `<p class="notice" role="alert">${esc(f.error)}</p>` : ''}
       ${body}
+      ${f.loading ? '' : servicesBlock()}
     </section>`;
 }
 
@@ -1701,6 +1706,12 @@ function wireFindForm() {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     runFind(document.getElementById('find-input').value);
+  });
+  document.getElementById('find-input').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      runFind(event.target.value);
+    }
   });
   document.getElementById('find-input').addEventListener('input', (event) => {
     state.find.text = event.target.value;
@@ -1771,7 +1782,7 @@ function micTag() {
 
 function setMicUi() {
   const listening = state.find.listening;
-  const button = app.querySelector('.find-bar [data-action="find-mic"]');
+  const button = app.querySelector('.find-box [data-action="find-mic"]');
   if (button) {
     button.setAttribute('aria-pressed', String(listening));
     button.setAttribute('aria-label', listening ? 'Stop listening' : 'Say it instead of typing');
@@ -2343,12 +2354,6 @@ const ACTIONS = {
     try { await Notification.requestPermission(); } catch (err) { /* treated as not granted */ }
     render({ focus: false });
   },
-  'make-own'() {
-    state.makeOwn = !state.makeOwn;
-    render({ focus: false });
-    const target = state.makeOwn ? app.querySelector('.own-choice') : app.querySelector('.own-button');
-    if (target) target.focus();
-  },
   'not-me'() {
     profile = { id: newId(16), name: '', showMe: true };
     writeStore(PROFILE_KEY, profile);
@@ -2380,7 +2385,6 @@ const ACTIONS = {
     render({ focus: false });
   },
   // Find a film
-  'find-example'(i) { runFind(FIND_EXAMPLES[Number(i)] || ''); },
   'find-mic'() { toggleMic(); },
   'find-services'() {
     state.find.pickServices = !state.find.pickServices;
