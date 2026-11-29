@@ -1133,3 +1133,28 @@ a.app:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; bor
 .find-again p { margin: 0; }
 .find-again--missed { border-color: rgba(229, 24, 43, 0.45); }
 .find-again .button { display: inline-flex; align-items: center; gap: 8px; }
+
+/* "What should we call you?": the pop-up asked once per device. */
+.intro {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  width: min(440px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  color: var(--ink);
+  background: var(--mb-ground-raised, #16161b);
+  border: 1px solid var(--line-strong);
+  border-radius: 22px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+}
+.intro::backdrop { background: rgba(0, 0, 0, 0.7); backdrop-filter: blur(4px); }
+.intro-form { display: flex; flex-direction: column; gap: 12px; padding: 26px 24px 22px; }
+.intro-title { margin: 0; font: 800 28px/1.1 var(--mb-font-display); letter-spacing: -0.02em; }
+.intro-lede { margin: 0 0 6px; }
+.intro-form .check { margin-top: 4px; }
+.intro-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.intro-actions .button { width: 100%; justify-content: center; min-height: 54px; }
+.intro-anon { background: transparent; }
+.intro-note { margin: 2px 0 0; text-align: center; }

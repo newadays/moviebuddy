@@ -1241,6 +1241,25 @@ await test('find: "Is this the one?" is kept with its search, once per film, and
   assert.deepEqual((await stats(e)).find, { searches: 2, answered: 2, found: 1 });
 });
 
+await test('hello: each device is counted once, named or anonymous, and only a ticked name reaches the wall', async () => {
+  const e = env();
+  const hello = (body) => post(e, '/api/hello', body);
+  assert.equal((await hello({ mid: 'not-an-id' })).status, 400);
+  await hello({ mid: 'aaaaaaaaaaaaaaaa', name: '', showOnWall: true });
+  await hello({ mid: 'aaaaaaaaaaaaaaaa', name: '', showOnWall: true });
+  assert.deepEqual((await stats(e)).people, { named: 0, anonymous: 1 }, 'the same device twice is one person');
+  assert.equal((await call(e, '/api/wall')).data.recent.length, 0, 'anonymous never reaches the wall');
+  // The anonymous device adds a name later: moved, not counted twice.
+  await hello({ mid: 'aaaaaaaaaaaaaaaa', name: 'Dana Smith', showOnWall: true });
+  await hello({ mid: 'bbbbbbbbbbbbbbbb', name: 'Sam', showOnWall: false });
+  assert.deepEqual((await stats(e)).people, { named: 2, anonymous: 0 });
+  assert.deepEqual((await call(e, '/api/wall')).data.recent.map((w) => w.name), ['Dana'], 'first name only, and only when ticked');
+  assert.ok(![...e.USAGE.map.values()].some((v) => v.includes('Smith')), 'no full name is kept');
+  // One connection cannot flood the count.
+  await hello({ mid: 'cccccccccccccccc', name: '' });
+  assert.equal((await hello({ mid: 'dddddddddddddddd', name: '' })).status, 429);
+});
+
 await test('rounds ask Ember for low reasoning: Meta\'s default is max, billed as output', async () => {
   const e = env({ PICKER: 'random' });
   await round(e, await party(e));

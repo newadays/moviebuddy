@@ -276,7 +276,7 @@ async function requestMore(note) {
 
 const SAVED_KEY = 'moviebuddy.saved'; // titles saved for later, this browser only
 const PARTY_KEY = 'moviebuddy.party'; // which group this browser belongs to
-const PROFILE_KEY = 'moviebuddy.profile'; // who uses this browser: { id, name, showMe }
+const PROFILE_KEY = 'moviebuddy.profile'; // who uses this browser: { id, name, showMe, anonymous }
 let saved = readStore(SAVED_KEY, []);
 
 // The person on this device. Kept in the browser so a returning visitor is
@@ -294,7 +294,6 @@ const state = {
   mode: 'solo', // solo | host | guest
   name: profile.name || '',
   showMe: profile.showMe !== false, // show first name and city on the home page
-  askName: !profile.name, // false once this device has given a name
   answers: { mood: '', genres: [], time: '', services: [] }, // services: set from myServices() below
   kids: false,
   kidsChosen: false, // the kids question has been answered this time through
@@ -316,6 +315,92 @@ const state = {
   shared: null, // a shared three opened from /s/<id>: { id, share } or { id, gone: true }
   find: null, // Find a film: the search box and its results (see newFind)
 };
+
+// ---------------------------------------------------------------------------
+// "What should we call you?": asked once per device
+// ---------------------------------------------------------------------------
+//
+// A pop-up before the first search, mic press or recommendation: a first
+// name, or stay anonymous. The answer is kept in this browser, so a refresh
+// or a later visit never asks again, and the Worker counts this device once
+// (POST /api/hello). It is the same form the recommendation flows used to
+// ask as a step.
+
+function needsIntro() {
+  return !profile.name && !profile.anonymous && !sampleMode;
+}
+
+let introNext = null;
+
+function introDialog() {
+  let dialog = document.getElementById('intro');
+  if (dialog) return dialog;
+  dialog = document.createElement('dialog');
+  dialog.id = 'intro';
+  dialog.className = 'intro';
+  dialog.setAttribute('aria-labelledby', 'intro-title');
+  dialog.innerHTML = `
+    <form class="intro-form" id="intro-form" novalidate>
+      <h2 class="intro-title" id="intro-title">What should we call you?</h2>
+      <p class="muted intro-lede" id="intro-lede"></p>
+      <label class="small" for="intro-name">First name</label>
+      <input id="intro-name" class="text-input" type="text" maxlength="20" autocomplete="given-name" enterkeyhint="go">
+      <span class="small error" id="intro-error" role="alert"></span>
+      <label class="check small">
+        <input type="checkbox" id="intro-show" checked>
+        <span>Show my first name and city on the home page, so others can see who is using Movie Buddy. The city comes from your connection; nothing else is shown.</span>
+      </label>
+      <div class="intro-actions">
+        <button type="submit" class="button button--primary">Continue</button>
+        <button type="button" class="button intro-anon" id="intro-anon">Stay anonymous</button>
+      </div>
+      <p class="small muted intro-note">Asked once on this device.</p>
+    </form>`;
+  document.body.append(dialog);
+  dialog.querySelector('#intro-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = dialog.querySelector('#intro-name');
+    const name = input.value.replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!name) {
+      dialog.querySelector('#intro-error').textContent = 'Enter a first name, or choose Stay anonymous.';
+      input.focus();
+      return;
+    }
+    finishIntro({ name, showMe: dialog.querySelector('#intro-show').checked });
+  });
+  dialog.querySelector('#intro-name').addEventListener('input', () => { dialog.querySelector('#intro-error').textContent = ''; });
+  dialog.querySelector('#intro-anon').addEventListener('click', () => finishIntro({ name: '', showMe: false }));
+  // Escape or a tap outside: not now. Nothing is saved, so it asks next time.
+  dialog.addEventListener('cancel', () => { introNext = null; });
+  dialog.addEventListener('click', (event) => { if (event.target === dialog) { introNext = null; dialog.close(); } });
+  return dialog;
+}
+
+function openIntro(next, options = {}) {
+  const dialog = introDialog();
+  introNext = next || null;
+  dialog.querySelector('#intro-lede').textContent = options.host
+    ? `${options.host} invited you to pick a film together. Your friends see this next to your votes, or "Guest" if you stay anonymous.`
+    : 'Just a first name, or stay anonymous. It helps us count who uses Movie Buddy.';
+  dialog.querySelector('#intro-error').textContent = '';
+  if (!dialog.open) dialog.showModal();
+  dialog.querySelector('#intro-name').focus();
+}
+
+function finishIntro({ name, showMe }) {
+  profile = { ...profile, name, showMe, anonymous: !name };
+  writeStore(PROFILE_KEY, profile);
+  state.name = name;
+  state.showMe = showMe;
+  const dialog = document.getElementById('intro');
+  if (dialog && dialog.open) dialog.close();
+  // Counted once per device; a failed send is not retried.
+  api('/hello', { mid: profile.id, name, showOnWall: !!name && showMe }).catch(() => {});
+  const next = introNext;
+  introNext = null;
+  if (next) next();
+  else render({ focus: false });
+}
 
 // Find a film: the search box, the mic and the last results.
 function newFind(text) {
@@ -374,7 +459,7 @@ function reset(screen, keepAddress) {
   Object.assign(state, {
     screen, mode: 'solo', answers: { mood: '', genres: [], time: '', services: myServices() }, kids: false, kidsChosen: false,
     partyId: '', mid: '', party: null, roundShown: 0, index: 0, votes: [],
-    chosenId: null, share: null, hostName: '', askName: !profile.name, filmOpen: -1,
+    chosenId: null, share: null, hostName: '', filmOpen: -1,
     cardNote: null,
     taste: newTaste(),
     find: newFind(),
@@ -385,13 +470,13 @@ function reset(screen, keepAddress) {
 }
 
 // The questions each kind of visitor is asked, in order.
+// The name is not a step: the "What should we call you?" pop-up asks it
+// once per device, before the first search or recommendation.
 function steps() {
-  // The name is asked once per device. Sample mode has no server to send it to.
-  const name = state.askName && !(sampleMode && state.mode === 'solo') ? ['name'] : [];
-  if (state.mode === 'solo') return [...name, ...SOLO_STEPS];
+  if (state.mode === 'solo') return SOLO_STEPS;
   // The host answers for the whole group; guests are told the answer.
   const kids = state.mode === 'guest' ? [] : ['kids'];
-  return [...name, ...kids, 'mood', 'genres', 'time', 'services'];
+  return [...kids, 'mood', 'genres', 'time', 'services'];
 }
 
 // The kids answer. Films loaded or rated under the other answer are dropped,
@@ -706,6 +791,8 @@ function picksBlock() {
 function homeScreen() {
   const caption = profile.name
     ? `Welcome back, ${esc(profile.name)}. <button type="button" class="link-button" data-action="not-me">Not ${esc(profile.name)}?</button>`
+    : profile.anonymous
+    ? 'You\'re anonymous on this device. <button type="button" class="link-button" data-action="add-name">Add a name</button>'
     : 'No account needed. About a minute.';
   return `
     <div class="wrap home">
@@ -773,8 +860,7 @@ function servicesBlock() {
 }
 
 function stepHeader() {
-  // Just me numbers only the four real steps: the name, asked once, has no number.
-  const list = state.mode === 'solo' ? steps().filter((s) => s !== 'name') : steps();
+  const list = steps();
   if (!list.includes(state.screen)) return '';
   return `<span class="small muted step-count">${list.indexOf(state.screen) + 1} of ${list.length}</span>`;
 }
@@ -785,34 +871,6 @@ function stepFooter(nextLabel) {
       <button type="button" class="link-button" data-action="back">Back</button>
       ${nextLabel ? `<button type="button" class="button button--primary" data-action="next">${nextLabel}</button>` : ''}
     </div>`;
-}
-
-function nameScreen() {
-  const intro = state.mode === 'guest'
-    ? `${esc(state.hostName || 'A friend')} invited you to pick a film together.`
-    : state.mode === 'solo' ? 'Just a first name.'
-    : 'Your friends will see this next to your votes.';
-  return `
-    <section class="screen screen--wide">
-      <div class="stack">
-        ${stepHeader()}
-        <h1 class="title" tabindex="-1">What should we call you?</h1>
-        <p class="muted" style="margin:0">${intro}</p>
-      </div>
-      <form id="name-form" class="stack" style="gap:16px">
-        <label class="small" for="name-input">First name</label>
-        <input id="name-input" class="text-input" type="text" maxlength="20" autocomplete="given-name" value="${esc(state.name)}">
-        <span class="small error" id="name-error" role="alert"></span>
-        <label class="check small">
-          <input type="checkbox" id="show-me"${state.showMe ? ' checked' : ''}>
-          <span>Show my first name and city on the home page, so others can see who is using Movie Buddy. The city comes from your connection; nothing else is shown.</span>
-        </label>
-        <div class="row row--between">
-          <button type="button" class="link-button" data-action="back">Back</button>
-          <button type="submit" class="button button--primary">Continue</button>
-        </div>
-      </form>
-    </section>`;
 }
 
 function choiceScreen(title, hint, options, selected) {
@@ -1794,6 +1852,7 @@ async function runFind(raw) {
     return;
   }
   if (state.find.loading) return;
+  if (needsIntro()) { openIntro(() => runFind(text)); return; }
   if (sampleMode) { state.notice = 'Finding films needs the live site.'; render(); return; }
   Object.assign(state.find, { text, loading: true, result: null, error: '', micNote: '', pickServices: false, verdicts: {} });
   state.screen = 'find';
@@ -1992,6 +2051,8 @@ function toggleMic() {
   if (mic.rec) { mic.forceSearch = true; mic.rec.stop(); return; } // pressed to finish: search what was heard
   const Speech = speechApi(window);
   if (!micOk || !Speech) return;
+  // Asked before listening, so the pop-up never interrupts someone talking.
+  if (needsIntro()) { openIntro(() => toggleMic()); return; }
   // Put the phone keyboard away: the words are coming by voice.
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   // Carry on from unfinished words, if they are still what's in the box.
@@ -2083,7 +2144,7 @@ function toggleMic() {
 
 const SCREENS = {
   find: findScreen,
-  home: homeScreen, name: nameScreen, mood: moodScreen, genres: genresScreen, time: timeScreen, services: servicesScreen,
+  home: homeScreen, mood: moodScreen, genres: genresScreen, time: timeScreen, services: servicesScreen,
   kids: kidsScreen, rate: rateScreen, shared: sharedScreen, lobby: lobbyScreen, loading: loadingScreen, deck: deckScreen, reason: reasonScreen,
   results: resultsScreen, tonight: tonightScreen, usage: usageScreen, gone: goneScreen,
 };
@@ -2108,13 +2169,11 @@ function render(options) {
   meterButton.setAttribute('aria-label', `${left} of ${usageNow().limit} rounds left today. Open usage details.`);
 
   if (state.screen === 'deck') wireCard();
-  if (state.screen === 'name') wireNameForm();
   if (state.screen === 'home' || state.screen === 'find') wireFindForm();
   // Move focus to the new screen's heading so keyboard and screen-reader
   // users land in the right place. Skipped for in-place updates.
   if (!quiet) {
     const target = state.screen === 'deck' ? document.getElementById('card')
-      : state.screen === 'name' ? document.getElementById('name-input')
       : app.querySelector('h1');
     if (target) target.focus({ preventScroll: true });
     window.scrollTo(0, 0);
@@ -2306,10 +2365,11 @@ async function openParty(id) {
     state.mid = profile.id;
     state.hostName = data.party.hostName;
     state.kids = data.party.kids === true;
-    state.askName = !profile.name;
     state.screen = steps()[0];
-    if (!state.askName) state.notice = `${state.hostName || 'A friend'} invited you to pick a film together, ${profile.name}.`;
-    return render();
+    if (profile.name) state.notice = `${state.hostName || 'A friend'} invited you to pick a film together, ${profile.name}.`;
+    render();
+    if (needsIntro()) openIntro(null, { host: state.hostName || 'A friend' });
+    return undefined;
   } catch (err) {
     sampleMode = true;
     state.notice = 'Groups need the live site. This preview is solo only.';
@@ -2420,9 +2480,13 @@ function focusRateButton(action) {
 
 const ACTIONS = {
   home() { reset('home'); render(); loadWall().then(() => { if (state.screen === 'home') render({ focus: false }); }); },
-  'start-solo'() { reset('home'); state.mode = 'solo'; state.screen = steps()[0]; render(); },
+  'start-solo'() {
+    if (needsIntro()) return openIntro(() => ACTIONS['start-solo']());
+    reset('home'); state.mode = 'solo'; state.screen = steps()[0]; return render();
+  },
   'start-group'() {
     if (sampleMode) { state.notice = 'Groups need the live site. This preview is solo only.'; return render(); }
+    if (needsIntro()) return openIntro(() => ACTIONS['start-group']());
     reset('home');
     state.mode = 'host';
     state.screen = steps()[0];
@@ -2441,8 +2505,9 @@ const ACTIONS = {
     try { await Notification.requestPermission(); } catch (err) { /* treated as not granted */ }
     render({ focus: false });
   },
+  'add-name'() { openIntro(null); },
   'not-me'() {
-    profile = { id: newId(16), name: '', showMe: true };
+    profile = { id: newId(16), name: '', showMe: true, services: profile.services };
     writeStore(PROFILE_KEY, profile);
     state.name = '';
     state.showMe = true;
@@ -2620,27 +2685,6 @@ document.addEventListener('click', (event) => {
   if (action) action(el.dataset.id);
 });
 
-function wireNameForm() {
-  document.getElementById('name-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const input = document.getElementById('name-input');
-    const value = input.value.trim();
-    if (!value) {
-      document.getElementById('name-error').textContent = 'Enter a name first.';
-      input.focus();
-      return;
-    }
-    state.name = value.slice(0, 20);
-    state.showMe = document.getElementById('show-me').checked;
-    profile = { id: profile.id, name: state.name, showMe: state.showMe };
-    writeStore(PROFILE_KEY, profile);
-    goToStep(1);
-  });
-  document.getElementById('name-input').addEventListener('input', () => {
-    document.getElementById('name-error').textContent = '';
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Swipe gesture
 // ---------------------------------------------------------------------------
@@ -2756,7 +2800,7 @@ async function loadNerds() {
   try {
     const res = await fetch(`${API_BASE}/stats`);
     if (!res.ok) return;
-    const { usage: u, recommendations: r, catalog: c, find: fd } = await res.json();
+    const { usage: u, recommendations: r, catalog: c, find: fd, people: pp } = await res.json();
     const total = u.rounds.taste + u.rounds.group;
     // Tagging the catalog: one Ember call per film, done ahead of time.
     const catalogRow = c && c.films
@@ -2766,6 +2810,7 @@ async function loadNerds() {
       <h2 class="nerds__title" id="nerds-title">Data for Nerds <span aria-hidden="true">🤓</span></h2>
       <dl class="nerds__grid">
         <div class="nerds__row"><dt>Usage</dt><dd>${plural(u.people, 'person', 'people')} · ${plural(total, 'round', 'rounds')} (${u.rounds.taste} Just me, ${u.rounds.group} groups) · ${plural(u.shares, 'share', 'shares')} · ${money(u.spentUsd)} of ${money(u.limitUsd)} agent budget</dd></div>
+        ${pp && pp.named + pp.anonymous ? `<div class="nerds__row"><dt>People</dt><dd>${plural(pp.named + pp.anonymous, 'device', 'devices')} said hello · ${pp.named} with a name, ${pp.anonymous} anonymous</dd></div>` : ''}
         ${catalogRow}
         ${findRow(fd)}
         <div class="nerds__row nerds__row--head"><dt>Recommendations <span class="nerds__help" tabindex="0" role="note" aria-label="${esc(METRICS_HELP)}" title="${esc(METRICS_HELP)}">?</span></dt><dd></dd></div>
