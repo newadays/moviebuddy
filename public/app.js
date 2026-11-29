@@ -348,7 +348,7 @@ function introDialog() {
       <span class="small error" id="intro-error" role="alert"></span>
       <label class="check small">
         <input type="checkbox" id="intro-show" checked>
-        <span>Show my first name and city on the home page, so others can see who is using Movie Buddy. The city comes from your connection; nothing else is shown.</span>
+        <span>Show my first name and city on the home page so others can see who's using Movie Buddy.</span>
       </label>
       <div class="intro-actions">
         <button type="submit" class="button button--primary">Continue</button>
