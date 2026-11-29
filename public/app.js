@@ -575,12 +575,12 @@ function appsRow(apps, url, title, compact) {
     const mine = yours(a);
     const caption = mine ? 'Yours' : APP_KIND[a.kind] || '';
     const spoken = `${a.name}, ${mine ? 'on your services' : APP_KIND_SPOKEN[a.kind] || ''}`;
-    const icon = `<span class="app-icon" aria-hidden="true">${esc(a.name.slice(0, 1))}${a.logo ? `<img src="${esc(a.logo)}" alt="" width="44" height="44" loading="lazy" data-fallback="hide">` : ''}</span>`;
-    const inner = `${icon}${compact ? '' : `<span class="app-kind">${esc(caption)}</span>`}`;
-    const attrs = `class="app${mine ? ' app--yours' : ''}" title="${esc(`${a.name} · ${caption}`)}" aria-label="${esc(spoken)}"`;
+    const icon = `<span class="watch-app__icon" aria-hidden="true">${esc(a.name.slice(0, 1))}${a.logo ? `<img src="${esc(a.logo)}" alt="" width="44" height="44" loading="lazy" data-fallback="hide">` : ''}</span>`;
+    const inner = `${icon}${compact ? '' : `<span class="watch-app__kind">${esc(caption)}</span>`}`;
+    const attrs = `class="watch-app${mine ? ' watch-app--yours' : ''}" title="${esc(`${a.name} · ${caption}`)}" aria-label="${esc(spoken)}"`;
     return `<li>${url ? `<a ${attrs} href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>` : `<span ${attrs}>${inner}</span>`}</li>`;
   }).join('');
-  return `<ul class="apps${compact ? ' apps--compact' : ''}" aria-label="${esc(`Where to watch ${title}`)}">${items}</ul>`;
+  return `<ul class="watch-apps${compact ? ' watch-apps--compact' : ''}" aria-label="${esc(`Where to watch ${title}`)}">${items}</ul>`;
 }
 
 // One plain sentence on where to watch, and who in the group has that service.
