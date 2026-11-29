@@ -1727,6 +1727,7 @@ function findBlock() {
           <button type="submit" class="find-go" aria-label="Find"${f.loading ? ' disabled' : ''}>${ICON_FIND}</button>
         </div>
       </div>
+      <p class="small muted find-note">Limited to US releases and US streaming services.</p>
       ${micOk ? micPanel() : ''}
       <p class="small find-status" id="find-status" role="status">${esc(findStatus())}</p>
       <label class="check small find-kids"><input type="checkbox" id="find-kids" data-action="find-kids"${f.kids ? ' checked' : ''}><span>Kids watching: family films only</span></label>
