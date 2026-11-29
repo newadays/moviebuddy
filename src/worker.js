@@ -1945,6 +1945,8 @@ async function handleStats(env) {
     catalog: { films: info.films || 0, calls: info.calls || 0, costUsd: info.costUsd || 0, taggedAt: info.to || null },
     // Find a film: searches that were answered "Is this the one?", and those where one card was.
     find: { searches: stats.finds || 0, answered: stats.findAnswered || 0, found: stats.findFound || 0 },
+    // Devices that answered "What should we call you?", with a name or without.
+    people: { named: (stats.people && stats.people.named) || 0, anonymous: (stats.people && stats.people.anonymous) || 0 },
     usage: { people: wall.people, rounds: stats.rounds, finds: stats.finds || 0, shares: stats.shares, swaps: stats.swaps, clicks: stats.clicks, spentUsd: budget.spentUsd, limitUsd: budget.limitUsd },
     recommendations: { taste: { lists: stats.recs.taste.lists, ...mean(stats.recs.taste) }, group: { lists: stats.recs.group.lists, ...mean(stats.recs.group) } },
   }, 200, { 'Cache-Control': 'public, max-age=60' });
@@ -2542,6 +2544,39 @@ async function handleFind(request, env) {
   });
 }
 
+// POST /api/hello { mid, name, showOnWall }
+// The "What should we call you?" pop-up, answered once per device: counts
+// this device as one person, named or anonymous, and puts a first name on
+// the home page wall when they ticked the box. Kept: whether each device
+// gave a name (keyed by its random id), never the name itself or an IP.
+// One connection can say hello a few times a day, not flood the count.
+const HELLOS_PER_DAY = 5;
+async function handleHello(request, env) {
+  const body = await request.json().catch(() => null);
+  const mid = String((body && body.mid) || '');
+  if (!/^[a-z0-9]{16}$/.test(mid)) return json({ error: 'bad-request' }, 400);
+  const name = firstName(body.name);
+  const { key } = await visitorKey(request, env);
+  const record = await readRecord(env, key);
+  if ((record.hellos || 0) >= HELLOS_PER_DAY) return json({ error: 'slow-down' }, 429);
+  record.hellos = (record.hellos || 0) + 1;
+  const personKey = `person:${mid}`;
+  const before = await env.USAGE.get(personKey);
+  const now = name ? 'named' : 'anonymous';
+  const writes = [writeRecord(env, key, record)];
+  if (before !== now && before !== 'named') {
+    writes.push(env.USAGE.put(personKey, now));
+    writes.push(bumpStats(env, (st) => {
+      st.people = st.people || { named: 0, anonymous: 0 };
+      if (before === 'anonymous') st.people.anonymous = Math.max(0, st.people.anonymous - 1);
+      st.people[now] += 1;
+    }));
+  }
+  if (name && body.showOnWall === true) writes.push(addToWall(env, request, mid, name));
+  await Promise.all(writes);
+  return json({ ok: true });
+}
+
 // POST /api/find/feedback { searchId, filmId, verdict: 'yes' | 'no' }
 // "Is this the one?" on a search's card. Kept with that search's log, so
 // how often search finds the film can be measured. Only films that search
@@ -2609,6 +2644,7 @@ export default {
       if (route === 'POST /api/usage/request') return await handleUsageRequest(request, env);
       if (route === 'POST /api/find') return await handleFind(request, env);
       if (route === 'POST /api/find/feedback') return await handleFindFeedback(request, env);
+      if (route === 'POST /api/hello') return await handleHello(request, env);
 
       const party = url.pathname.match(/^\/api\/party\/([a-z0-9]+)(\/(join|round|votes|replace|share|feedback))?$/);
       if (party) {
