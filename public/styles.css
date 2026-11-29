@@ -80,6 +80,9 @@ body {
     radial-gradient(1100px 620px at 80% -10%, var(--mb-glow), transparent 62%),
     linear-gradient(180deg, var(--mb-ground-raised) 0, var(--mb-ground) 520px);
   background-color: var(--mb-ground);
+  /* Drawn once at the top. Repeating, it started again every screen-height
+     down the page, as a red band behind the lower sections. */
+  background-repeat: no-repeat;
 }
 
 h1, h2 { font-family: var(--mb-font-display); }
@@ -1084,8 +1087,8 @@ textarea { font-size: 16px; resize: vertical; }
 
 /* ---------- Where to watch: a row of app icons ---------- */
 
-.apps { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 12px 14px; }
-.app {
+.watch-apps { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 12px 14px; }
+.watch-app {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1094,7 +1097,7 @@ textarea { font-size: 16px; resize: vertical; }
   color: var(--muted);
   text-decoration: none;
 }
-.app-icon {
+.watch-app__icon {
   position: relative;
   display: grid;
   place-items: center;
@@ -1107,16 +1110,16 @@ textarea { font-size: 16px; resize: vertical; }
   border: 1px solid var(--line-strong);
   border-radius: 11px;
 }
-.app-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.app-kind { font-size: 12px; line-height: 1.2; white-space: nowrap; }
-.app--yours .app-icon { border: 2px solid var(--accent); box-shadow: 0 0 0 3px rgba(229, 24, 43, 0.25); }
-.app--yours .app-kind { color: var(--ink); font-weight: 600; }
-a.app:hover .app-icon { transform: translateY(-1px); }
-a.app:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 12px; }
-.apps--compact { gap: 8px; margin-top: 6px; }
-.apps--compact .app { min-width: 0; }
-.apps--compact .app-icon { width: 30px; height: 30px; font-size: 13px; border-radius: 8px; }
-.apps--compact .app--yours .app-icon { box-shadow: none; }
+.watch-app__icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.watch-app__kind { font-size: 12px; line-height: 1.2; white-space: nowrap; }
+.watch-app--yours .watch-app__icon { border: 2px solid var(--accent); box-shadow: 0 0 0 3px rgba(229, 24, 43, 0.25); }
+.watch-app--yours .watch-app__kind { color: var(--ink); font-weight: 600; }
+a.watch-app:hover .watch-app__icon { transform: translateY(-1px); }
+a.watch-app:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 12px; }
+.watch-apps--compact { gap: 8px; margin-top: 6px; }
+.watch-apps--compact .watch-app { min-width: 0; }
+.watch-apps--compact .watch-app__icon { width: 30px; height: 30px; font-size: 13px; border-radius: 8px; }
+.watch-apps--compact .watch-app--yours .watch-app__icon { box-shadow: none; }
 
 /* Too few words to search: ask for more. */
 .find-more { display: flex; flex-direction: column; gap: 6px; padding: 18px 20px; background: var(--fill); border: 1px solid var(--line-strong); border-radius: 18px; }
@@ -1132,7 +1135,7 @@ a.app:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; bor
 .find-again { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 18px 20px; background: var(--fill); border: 1px solid var(--line-strong); border-radius: 18px; }
 .find-again p { margin: 0; }
 .find-again--missed { border-color: rgba(229, 24, 43, 0.45); }
-.find-again .button { display: inline-flex; align-items: center; gap: 8px; }
+.find-again .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding-inline: 16px; white-space: nowrap; }
 
 /* "What should we call you?": the pop-up asked once per device. */
 .intro {
