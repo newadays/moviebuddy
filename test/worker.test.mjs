@@ -1054,6 +1054,36 @@ await test('catalog: the agent sees tones in its searches, cards carry them, and
 
 const find = (e, body, opts) => post(e, '/api/find', { services: [8], ...body }, opts);
 
+await test('every card lists the apps that carry the film, with logos: streaming first, then free, then rent or buy', async () => {
+  const app = (provider_id, provider_name, display_priority = 1) => ({ provider_id, provider_name, logo_path: `/l${provider_id}.jpg`, display_priority });
+  mock.film = () => ({
+    'watch/providers': { results: { US: {
+      link: 'https://www.themoviedb.org/movie/101/watch',
+      flatrate: [app(1796, 'Netflix Standard with Ads', 5), app(8, 'Netflix', 1), app(582, 'Paramount+ Amazon Channel', 9)],
+      ads: [app(73, 'Tubi TV')],
+      rent: [app(2, 'Apple TV', 2)],
+      buy: [app(2, 'Apple TV', 2), app(3, 'Google Play Movies', 3)],
+    } } },
+  });
+  try {
+    const e = env();
+    const { data } = await find(e, { text: 'film 101' });
+    const apps = data.guesses[0].where.apps;
+    assert.deepEqual(apps.map((a) => [a.id, a.name, a.kind]), [
+      [8, 'Netflix', 'stream'], [73, 'Tubi TV', 'ads'], [2, 'Apple TV', 'rent-buy'], [3, 'Google Play Movies', 'buy'],
+    ], 'ads variants and channels are left out; an app to rent and buy from is listed once');
+    assert.equal(apps[0].logo, 'https://image.tmdb.org/t/p/w92/l8.jpg');
+    assert.deepEqual(data.guesses[0].where.mine.map((m) => m.name), ['Netflix'], 'the sentence leaves the ads variant out too');
+    assert.deepEqual(data.guesses[0].where.others, []);
+    assert.deepEqual(data.guesses[0].where.rentOrBuy, ['Apple TV', 'Google Play Movies']);
+    // A round's picks carry the same list.
+    const round1 = await round(e, await party(e));
+    assert.deepEqual(round1.data.party.picks[0].apps.map((a) => a.name), ['Netflix', 'Tubi TV', 'Apple TV', 'Google Play Movies']);
+  } finally {
+    mock.film = null;
+  }
+});
+
 await test('find: a title is found for free, with where it streams and your services first', async () => {
   const e = env();
   const { status, data } = await find(e, { text: 'film 101' });

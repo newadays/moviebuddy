@@ -450,6 +450,28 @@ function posterHtml(pick, alt) {
   return `<div class="poster-blank"${alt ? ` role="img" aria-label="${esc(alt)}"` : ' aria-hidden="true"'}><span>${esc(pick.title)}</span></div>`;
 }
 
+// The apps a film can be watched on, as a row of their icons: yours first,
+// each labelled with how it's offered. Every icon opens the viewing options.
+const APP_KIND = { stream: 'Included', free: 'Free', ads: 'Free with ads', rent: 'Rent', buy: 'Buy', 'rent-buy': 'Rent or buy' };
+const APP_KIND_SPOKEN = { stream: 'included with a subscription', free: 'free', ads: 'free with ads', rent: 'to rent', buy: 'to buy', 'rent-buy': 'to rent or buy' };
+
+function appsRow(apps, url, title, compact) {
+  if (!Array.isArray(apps) || !apps.length) return '';
+  const mineIds = new Set([...(state.answers.services || []), ...myServices()]);
+  const yours = (a) => a.kind === 'stream' && mineIds.has(a.id);
+  const list = [...apps].sort((a, b) => yours(b) - yours(a)).slice(0, compact ? 5 : 8);
+  const items = list.map((a) => {
+    const mine = yours(a);
+    const caption = mine ? 'Yours' : APP_KIND[a.kind] || '';
+    const spoken = `${a.name}, ${mine ? 'on your services' : APP_KIND_SPOKEN[a.kind] || ''}`;
+    const icon = `<span class="app-icon" aria-hidden="true">${esc(a.name.slice(0, 1))}${a.logo ? `<img src="${esc(a.logo)}" alt="" width="44" height="44" loading="lazy" data-fallback="hide">` : ''}</span>`;
+    const inner = `${icon}${compact ? '' : `<span class="app-kind">${esc(caption)}</span>`}`;
+    const attrs = `class="app${mine ? ' app--yours' : ''}" title="${esc(`${a.name} · ${caption}`)}" aria-label="${esc(spoken)}"`;
+    return `<li>${url ? `<a ${attrs} href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>` : `<span ${attrs}>${inner}</span>`}</li>`;
+  }).join('');
+  return `<ul class="apps${compact ? ' apps--compact' : ''}" aria-label="${esc(`Where to watch ${title}`)}">${items}</ul>`;
+}
+
 // One plain sentence on where to watch, and who in the group has that service.
 function watchInfo(pick) {
   const w = pick.watch;
@@ -497,6 +519,7 @@ function detailsBlock(pick) {
       <span class="label">Where to watch</span>
       <p><strong>${esc(watch.headline)}</strong></p>
       ${watch.note ? `<span class="small muted">${esc(watch.note)}</span>` : ''}
+      ${appsRow(pick.apps, pick.watch && pick.watch.url, pick.title)}
     </div>
     <div class="detail">
       <span class="label">Where this came from</span>
@@ -1106,6 +1129,7 @@ function recCard(p, shared) {
           ${tonesLine(p)}
           ${because ? `<p class="why">${ICON_UP}<span>${because}</span></p>` : ''}
           ${!shared && p.byEmber && p.why ? `<p class="small muted rec-note">${esc(p.why)}</p>` : ''}
+          ${appsRow(p.apps, url, p.title)}
           <div class="rec-actions">
             ${url ? `<a class="button button--primary button--sm" href="${esc(url)}" target="_blank" rel="noopener"${shared ? '' : ` data-action="watch-click" data-id="${esc(p.id)}"`}>Watch${service ? ` on ${esc(service)}` : ''}</a>` : ''}
           </div>
@@ -1375,6 +1399,7 @@ function pickRow(p, line, canChoose) {
           <div class="pick-title">${esc(p.title)}</div>
           <span class="small muted">${esc(p.meta)} · ${esc(watchInfo(p).headline)}</span>
           ${line ? `<div class="small"><strong>${esc(line)}</strong></div>` : ''}
+          ${appsRow(p.apps, p.watch && p.watch.url, p.title, true)}
         </div>
         <div class="row">
           ${canChoose ? `<button type="button" class="button button--primary" data-action="choose" data-id="${p.id}">Watch this tonight</button>` : ''}
@@ -1653,6 +1678,7 @@ function findCard(c) {
           ${c.why ? `<p class="why">${ICON_FIND}<span>Matches: ${esc(c.why)}</span></p>` : ''}
           ${c.overview ? `<p class="small muted rec-note">${esc(c.overview)}</p>` : ''}
           <p class="find-where">${line}</p>
+          ${appsRow(where.apps, where.url, c.title)}
           ${where.url && button ? `<div class="rec-actions"><a class="button ${mine.length ? 'button--primary' : 'button--ghost'} button--sm" href="${esc(where.url)}" target="_blank" rel="noopener">${esc(button)}</a></div>` : ''}
         </div>
       </article>`;
