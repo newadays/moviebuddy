@@ -1158,3 +1158,5 @@ a.app:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; bor
 .intro-actions .button { width: 100%; justify-content: center; min-height: 54px; }
 .intro-anon { background: transparent; }
 .intro-note { margin: 2px 0 0; text-align: center; }
+/* No <dialog> support: the same box, fixed over a dark page. */
+.intro--plain { z-index: 1000; display: block; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.7), 0 30px 80px rgba(0, 0, 0, 0.6); }
