@@ -1122,3 +1122,14 @@ a.app:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; bor
 .find-more { display: flex; flex-direction: column; gap: 6px; padding: 18px 20px; background: var(--fill); border: 1px solid var(--line-strong); border-radius: 18px; }
 .find-more p { margin: 0; }
 .find-more__title { font: var(--mb-row-title); }
+
+/* Find a film: "Is this the one?" and searching again. */
+.find-check { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.find-check__buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.find-thanks { display: flex; align-items: center; gap: 8px; margin: 0; padding-top: 12px; border-top: 1px solid var(--line); color: var(--soft); }
+.find-thanks svg { color: var(--accent); }
+.find-thanks:focus { outline: none; }
+.find-again { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 18px 20px; background: var(--fill); border: 1px solid var(--line-strong); border-radius: 18px; }
+.find-again p { margin: 0; }
+.find-again--missed { border-color: rgba(229, 24, 43, 0.45); }
+.find-again .button { display: inline-flex; align-items: center; gap: 8px; }

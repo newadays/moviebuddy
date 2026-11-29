@@ -1943,6 +1943,8 @@ async function handleStats(env) {
   return json({
     since: stats.since,
     catalog: { films: info.films || 0, calls: info.calls || 0, costUsd: info.costUsd || 0, taggedAt: info.to || null },
+    // Find a film: searches that were answered "Is this the one?", and those where one card was.
+    find: { searches: stats.finds || 0, answered: stats.findAnswered || 0, found: stats.findFound || 0 },
     usage: { people: wall.people, rounds: stats.rounds, finds: stats.finds || 0, shares: stats.shares, swaps: stats.swaps, clicks: stats.clicks, spentUsd: budget.spentUsd, limitUsd: budget.limitUsd },
     recommendations: { taste: { lists: stats.recs.taste.lists, ...mean(stats.recs.taste) }, group: { lists: stats.recs.group.lists, ...mean(stats.recs.group) } },
   }, 200, { 'Cache-Control': 'public, max-age=60' });
@@ -2514,12 +2516,14 @@ async function handleFind(request, env) {
   trace.costUsd = costUsd(trace);
   record.finds = (record.finds || 0) + 1;
   const at = new Date().toISOString();
+  // The page sends this back with "Is this the one?" answers.
+  const searchId = `${at}:${randomId(6)}`;
   await Promise.all([
     writeRecord(env, key, record),
     env.USAGE.put(globalKey, String(globalUsed + 1), { expirationTtl: TWO_DAYS }),
     addSpend(env, trace.costUsd),
     // The words searched and what came back. No services, no visitor id.
-    env.USAGE.put(`find:${at}:${randomId(6)}`, JSON.stringify({
+    env.USAGE.put(`find:${searchId}`, JSON.stringify({
       at, text, outcome: answer ? 'served' : 'no-ember', invented, wants,
       guesses: guessesOut.map((c) => c.id), matches: matchesOut.map((c) => c.id), trace,
     }), { expirationTtl: LOG_TTL }),
@@ -2528,6 +2532,7 @@ async function handleFind(request, env) {
   return json({
     query: text,
     byTitle: false,
+    searchId,
     guesses: guessesOut,
     matches: matchesOut,
     like: like ? like.title : '',
@@ -2535,6 +2540,37 @@ async function handleFind(request, env) {
     findsLeft: Math.max(0, perDay - record.finds),
     cost: { usd: trace.costUsd, tokens: trace.tokens, calls: trace.calls },
   });
+}
+
+// POST /api/find/feedback { searchId, filmId, verdict: 'yes' | 'no' }
+// "Is this the one?" on a search's card. Kept with that search's log, so
+// how often search finds the film can be measured. Only films that search
+// showed can be answered, and each film's first answer is the one kept.
+async function handleFindFeedback(request, env) {
+  const body = await request.json().catch(() => null);
+  const searchId = String((body && body.searchId) || '');
+  const filmId = String((body && body.filmId) || '');
+  const verdict = body && body.verdict;
+  if (!/^\d{4}-\d\d-\d\dT[\d:.]+Z:[a-z0-9]{6}$/.test(searchId) || !/^\d{1,9}$/.test(filmId) || !['yes', 'no'].includes(verdict)) {
+    return json({ error: 'bad-request' }, 400);
+  }
+  const logKey = `find:${searchId}`;
+  const log = await env.USAGE.get(logKey, 'json');
+  if (!log || ![...(log.guesses || []), ...(log.matches || [])].includes(filmId)) return json({ error: 'not-found' }, 404);
+  const feedback = log.feedback || {};
+  if (feedback[filmId]) return json({ ok: true, kept: feedback[filmId] });
+  const wasAnswered = Object.keys(feedback).length > 0;
+  const wasFound = Object.values(feedback).includes('yes');
+  feedback[filmId] = verdict;
+  await env.USAGE.put(logKey, JSON.stringify({ ...log, feedback }), { expirationTtl: LOG_TTL });
+  const nowFound = verdict === 'yes' && !wasFound;
+  if (!wasAnswered || nowFound) {
+    await bumpStats(env, (st) => {
+      if (!wasAnswered) st.findAnswered = (st.findAnswered || 0) + 1;
+      if (nowFound) st.findFound = (st.findFound || 0) + 1;
+    });
+  }
+  return json({ ok: true, kept: verdict });
 }
 
 export default {
@@ -2572,6 +2608,7 @@ export default {
       if (route === 'GET /api/stats') return await handleStats(env);
       if (route === 'POST /api/usage/request') return await handleUsageRequest(request, env);
       if (route === 'POST /api/find') return await handleFind(request, env);
+      if (route === 'POST /api/find/feedback') return await handleFindFeedback(request, env);
 
       const party = url.pathname.match(/^\/api\/party\/([a-z0-9]+)(\/(join|round|votes|replace|share|feedback))?$/);
       if (party) {

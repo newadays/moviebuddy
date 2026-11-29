@@ -1222,6 +1222,25 @@ await test('find: too few words to go on ("I\'m trying to find a movie where") a
   assert.ok(!calls.tmdb.some((c) => c.startsWith('/3/discover')));
 });
 
+await test('find: "Is this the one?" is kept with its search, once per film, and counted in the stats', async () => {
+  const e = env();
+  const { data } = await find(e, { text: 'a tense heist that goes wrong' });
+  assert.match(data.searchId, /^\d{4}-.+Z:[a-z0-9]{6}$/);
+  const answer = (body) => post(e, '/api/find/feedback', { searchId: data.searchId, ...body });
+  assert.equal((await answer({ filmId: '999', verdict: 'yes' })).status, 404, 'only films this search showed');
+  assert.equal((await answer({ filmId: '102', verdict: 'maybe' })).status, 400);
+  assert.equal((await post(e, '/api/find/feedback', { searchId: 'p:abc', filmId: '102', verdict: 'yes' })).status, 400);
+  assert.deepEqual((await answer({ filmId: '102', verdict: 'no' })).data, { ok: true, kept: 'no' });
+  assert.deepEqual((await answer({ filmId: '102', verdict: 'yes' })).data, { ok: true, kept: 'no' }, 'the first answer is kept');
+  const log = JSON.parse(e.USAGE.map.get(`find:${data.searchId}`));
+  assert.deepEqual(log.feedback, { 102: 'no' });
+  assert.deepEqual((await stats(e)).find, { searches: 1, answered: 1, found: 0 });
+  // A second search, found: answered and found both count it once.
+  const again = await find(e, { text: 'that heist film again' });
+  await post(e, '/api/find/feedback', { searchId: again.data.searchId, filmId: '102', verdict: 'yes' });
+  assert.deepEqual((await stats(e)).find, { searches: 2, answered: 2, found: 1 });
+});
+
 await test('rounds ask Ember for low reasoning: Meta\'s default is max, billed as output', async () => {
   const e = env({ PICKER: 'random' });
   await round(e, await party(e));

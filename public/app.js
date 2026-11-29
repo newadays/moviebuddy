@@ -328,6 +328,7 @@ function newFind(text) {
     micNote: '', // a line under the box: what the mic heard, or why it stopped
     pickServices: false, // the services picker is open
     kids: false,
+    verdicts: {}, // "Is this the one?": filmId -> 'yes' | 'no'
   };
 }
 state.find = newFind();
@@ -1654,17 +1655,9 @@ function findCard(c) {
   const where = c.where || { mine: [], others: [], rentOrBuy: [], url: '' };
   const mine = where.mine.map((m) => m.name);
   let line = 'Not streaming in the US right now.';
-  let button = '';
-  if (mine.length) {
-    line = `<strong>On your ${esc(listNames(mine))}</strong>`;
-    button = `Watch on ${mine[0]}`;
-  } else if (where.others.length) {
-    line = `${myServices().length ? 'Not on your services. ' : ''}Included with ${esc(listNames(where.others))}.`;
-    button = 'Where to watch';
-  } else if (where.rentOrBuy.length) {
-    line = `Rent or buy on ${esc(listNames(where.rentOrBuy))}.`;
-    button = 'Where to watch';
-  }
+  if (mine.length) line = `<strong>On your ${esc(listNames(mine))}</strong>`;
+  else if (where.others.length) line = `${myServices().length ? 'Not on your services. ' : ''}Included with ${esc(listNames(where.others))}.`;
+  else if (where.rentOrBuy.length) line = `Rent or buy on ${esc(listNames(where.rentOrBuy))}.`;
   const art = c.backdrop
     ? `<img class="rec-art" src="${esc(c.backdrop)}" alt="" width="780" height="439" data-fallback="">`
     : '<div class="rec-art poster-blank" aria-hidden="true"></div>';
@@ -1679,9 +1672,44 @@ function findCard(c) {
           ${c.overview ? `<p class="small muted rec-note">${esc(c.overview)}</p>` : ''}
           <p class="find-where">${line}</p>
           ${appsRow(where.apps, where.url, c.title)}
-          ${where.url && button ? `<div class="rec-actions"><a class="button ${mine.length ? 'button--primary' : 'button--ghost'} button--sm" href="${esc(where.url)}" target="_blank" rel="noopener">${esc(button)}</a></div>` : ''}
+          ${findCheck(c)}
         </div>
       </article>`;
+}
+
+// "Is this the one?" under each film a description found. The answer goes
+// with the search's id, so how often search finds the film can be measured.
+// Title searches have no id: the title was exact, so there is nothing to ask.
+function findCheck(c) {
+  const r = state.find.result;
+  if (!r || !r.searchId) return '';
+  const verdict = state.find.verdicts[c.id];
+  if (verdict) {
+    return `<p class="small find-thanks" role="status" tabindex="-1" data-id="${esc(c.id)}">${verdict === 'yes' ? `${ICON_CHECK}Great, enjoy the film.` : 'Thanks. Not this one.'}</p>`;
+  }
+  return `
+          <div class="find-check" role="group" aria-label="${esc(`Is this the one? ${c.title}`)}">
+            <span class="small muted">Is this the one?</span>
+            <div class="find-check__buttons">
+              <button type="button" class="chip chip--sm" data-action="find-yes" data-id="${esc(c.id)}">Yes, that's it</button>
+              <button type="button" class="chip chip--sm" data-action="find-no" data-id="${esc(c.id)}">Not it</button>
+            </div>
+          </div>`;
+}
+
+// Under the results: start a new search, with a hint for a better one.
+function findAgain(r) {
+  const answered = Object.values(state.find.verdicts);
+  const missed = answered.length && !answered.includes('yes');
+  const found = answered.includes('yes');
+  const text = found ? 'Looking for another film?'
+    : missed ? 'Not there? Add a detail you remember: an actor, a year, or a scene.'
+    : r && (r.guesses || []).length + (r.matches || []).length ? 'Not what you\'re after?' : '';
+  return `
+      <div class="find-again${missed ? ' find-again--missed' : ''}">
+        ${text ? `<p class="muted">${esc(text)}</p>` : ''}
+        <button type="button" class="button" data-action="find-again">${ICON_FIND}Search for something else</button>
+      </div>`;
 }
 
 function findScreen() {
@@ -1716,7 +1744,7 @@ function findScreen() {
       : r.cost && r.cost.calls
         ? `This search: 1 Muse Ember call, ${r.cost.tokens.toLocaleString('en-US')} tokens, about <strong>${money(r.cost.usd)}</strong>.`
         : 'Muse Ember was unavailable, so this used TMDB\'s own search.';
-    body = `${parts.join('')}<p class="cost small muted">${cost}</p>`;
+    body = `${parts.join('')}${findAgain(r)}<p class="cost small muted">${cost}</p>`;
   }
   return `
     <section class="screen screen--results find-page">
@@ -1767,7 +1795,7 @@ async function runFind(raw) {
   }
   if (state.find.loading) return;
   if (sampleMode) { state.notice = 'Finding films needs the live site.'; render(); return; }
-  Object.assign(state.find, { text, loading: true, result: null, error: '', micNote: '', pickServices: false });
+  Object.assign(state.find, { text, loading: true, result: null, error: '', micNote: '', pickServices: false, verdicts: {} });
   state.screen = 'find';
   render();
   try {
@@ -1784,6 +1812,19 @@ async function runFind(raw) {
   }
   state.find.loading = false;
   render();
+}
+
+// "Is this the one?": shown at once, then sent. A failed send is not retried:
+// it is a measurement, not something the person needs.
+function answerFind(id, verdict) {
+  const r = state.find.result;
+  if (!r || !r.searchId || state.find.verdicts[id]) return;
+  state.find.verdicts = { ...state.find.verdicts, [id]: verdict };
+  render({ focus: false });
+  // The buttons are gone: keep keyboard focus on that card's answer.
+  const thanks = app.querySelector(`.find-thanks[data-id="${CSS.escape(String(id))}"]`);
+  if (thanks) thanks.focus({ preventScroll: true });
+  api('/find/feedback', { searchId: r.searchId, filmId: String(id), verdict }).catch(() => {});
 }
 
 // The mic: the browser's speech-to-text fills the box as you speak, while a
@@ -2432,6 +2473,18 @@ const ACTIONS = {
   },
   // Find a film
   'find-mic'() { toggleMic(); },
+  'find-yes'(id) { answerFind(id, 'yes'); },
+  'find-no'(id) { answerFind(id, 'no'); },
+  'find-again'() {
+    if (mic.rec) { mic.autoSearch = false; mic.rec.stop(); }
+    Object.assign(state.find, { text: '', result: null, error: '', micNote: '', verdicts: {} });
+    mic.carry = '';
+    state.screen = 'home';
+    render({ focus: false });
+    window.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' });
+    const box = document.getElementById('find-input');
+    if (box) box.focus({ preventScroll: true });
+  },
   'find-services'() {
     state.find.pickServices = !state.find.pickServices;
     render({ focus: false });
@@ -2685,6 +2738,16 @@ function nerdsRow(label, r) {
   return `<div class="nerds__row"><dt>${label}</dt><dd>${figures}</dd></div>`;
 }
 
+// Find a film: of the searches someone answered "Is this the one?", how many
+// had the film they meant.
+function findRow(fd) {
+  if (!fd || !fd.searches) return '';
+  const rate = fd.answered >= NERDS_MIN_LISTS
+    ? `found the film in ${Math.round((fd.found / fd.answered) * 100)}% of answered searches <span class="nerds__note">(${fd.found} of ${fd.answered})</span>`
+    : `— <span class="nerds__note">(${fd.answered} answered so far)</span>`;
+  return `<div class="nerds__row"><dt>Find a film</dt><dd>${fd.searches.toLocaleString('en-US')} described ${fd.searches === 1 ? 'search' : 'searches'} · ${rate}</dd></div>`;
+}
+
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 async function loadNerds() {
@@ -2693,7 +2756,7 @@ async function loadNerds() {
   try {
     const res = await fetch(`${API_BASE}/stats`);
     if (!res.ok) return;
-    const { usage: u, recommendations: r, catalog: c } = await res.json();
+    const { usage: u, recommendations: r, catalog: c, find: fd } = await res.json();
     const total = u.rounds.taste + u.rounds.group;
     // Tagging the catalog: one Ember call per film, done ahead of time.
     const catalogRow = c && c.films
@@ -2704,6 +2767,7 @@ async function loadNerds() {
       <dl class="nerds__grid">
         <div class="nerds__row"><dt>Usage</dt><dd>${plural(u.people, 'person', 'people')} · ${plural(total, 'round', 'rounds')} (${u.rounds.taste} Just me, ${u.rounds.group} groups) · ${plural(u.shares, 'share', 'shares')} · ${money(u.spentUsd)} of ${money(u.limitUsd)} agent budget</dd></div>
         ${catalogRow}
+        ${findRow(fd)}
         <div class="nerds__row nerds__row--head"><dt>Recommendations <span class="nerds__help" tabindex="0" role="note" aria-label="${esc(METRICS_HELP)}" title="${esc(METRICS_HELP)}">?</span></dt><dd></dd></div>
         ${nerdsRow('Just me', r.taste)}
         ${nerdsRow('Groups', r.group)}
