@@ -1073,6 +1073,9 @@ await test('every card lists the apps that carry the film, with logos: streaming
       [8, 'Netflix', 'stream'], [73, 'Tubi TV', 'ads'], [2, 'Apple TV', 'rent-buy'], [3, 'Google Play Movies', 'buy'],
     ], 'ads variants and channels are left out; an app to rent and buy from is listed once');
     assert.equal(apps[0].logo, 'https://image.tmdb.org/t/p/w92/l8.jpg');
+    assert.deepEqual(data.guesses[0].where.mine.map((m) => m.name), ['Netflix'], 'the sentence leaves the ads variant out too');
+    assert.deepEqual(data.guesses[0].where.others, []);
+    assert.deepEqual(data.guesses[0].where.rentOrBuy, ['Apple TV', 'Google Play Movies']);
     // A round's picks carry the same list.
     const round1 = await round(e, await party(e));
     assert.deepEqual(round1.data.party.picks[0].apps.map((a) => a.name), ['Netflix', 'Tubi TV', 'Apple TV', 'Google Play Movies']);

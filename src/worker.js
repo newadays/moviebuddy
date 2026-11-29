@@ -2296,15 +2296,15 @@ function watchApps(details) {
 // then other subscriptions, then rent or buy, with JustWatch's link.
 function availability(details, services) {
   const region = details['watch/providers'] && details['watch/providers'].results && details['watch/providers'].results[REGION];
-  const flatrate = (region && region.flatrate) || [];
-  const logo = (p) => (p.logo_path ? `${TMDB_IMAGE}/w92${p.logo_path}` : '');
-  const paid = [...new Set([...((region && region.rent) || []), ...((region && region.buy) || [])].map((p) => p.provider_name))];
+  // The same cleaned-up list as the icons, so the sentence and the icons agree.
+  const apps = watchApps(details);
+  const streams = apps.filter((a) => a.kind === 'stream');
   return {
-    mine: flatrate.filter((p) => services.includes(p.provider_id)).map((p) => ({ name: p.provider_name, logo: logo(p) })),
-    others: flatrate.filter((p) => !services.includes(p.provider_id)).map((p) => p.provider_name).slice(0, 4),
-    rentOrBuy: paid.slice(0, 3),
+    mine: streams.filter((a) => services.includes(a.id)).map((a) => ({ name: a.name, logo: a.logo })),
+    others: streams.filter((a) => !services.includes(a.id)).map((a) => a.name).slice(0, 4),
+    rentOrBuy: apps.filter((a) => /rent|buy/.test(a.kind)).map((a) => a.name).slice(0, 3),
     url: (region && region.link) || '',
-    apps: watchApps(details),
+    apps,
   };
 }
 
