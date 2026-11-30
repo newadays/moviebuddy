@@ -1,5 +1,7 @@
 # Movie Buddy
 
+**Try it: [moviebuddy.workhelio.com](https://moviebuddy.workhelio.com/)**
+
 Find the film you want across every streaming service you pay for, by typing
 or saying it, even if you can't remember its name. Built on Muse Ember.
 
