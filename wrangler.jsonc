@@ -4,15 +4,18 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-11-01",
 
-  // The site. Files in ./public are served directly at no cost; only /api/*
-  // requests run the Worker.
+  // The site. Files in ./public are handed out by the Worker (ASSETS). The
+  // Worker runs first on every request so it can send visitors from the old
+  // address on to the new one (MOVED_FROM, MOVED_TO below).
   "assets": {
     "directory": "./public",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    "run_worker_first": true
   },
 
-  // The site's address. Cloudflare creates the DNS record and certificate.
-  // The workers.dev address stays on too, so links made there keep working.
+  // The old address. It stays attached so its visitors and old links are
+  // sent on to moviebuddy.pages.dev (MOVED_FROM below). The workers.dev
+  // address stays on too.
   "routes": [
     { "pattern": "moviebuddy.workhelio.com", "custom_domain": true }
   ],
@@ -26,6 +29,12 @@
   ],
 
   "vars": {
+    // The site lives at moviebuddy.pages.dev (the Pages project in ./pages
+    // hands every request to this Worker). Visitors to the old address are
+    // sent there. Remove MOVED_TO to serve the old address again.
+    "MOVED_TO": "https://moviebuddy.pages.dev",
+    "MOVED_FROM": "moviebuddy.workhelio.com",
+
     // Hard ceiling, in US dollars, on what the whole site may ever spend on
     // Muse Ember. Past it the agent is switched off. The hackathon limit is
     // $10 and going over disqualifies, so keep a margin, and subtract anything

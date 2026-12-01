@@ -1,6 +1,7 @@
 // Run with:  npm test     (no keys or network needed)
 import assert from 'node:assert/strict';
 import worker from '../src/worker.js';
+import pagesDoor from '../pages/dist/_worker.js';
 import { makeKV, makeAssets, installFetchMock, calls, mock } from './mocks.mjs';
 import { reciprocalRank, averagePrecision, ndcg, scoreList } from '../src/metrics.js';
 import { useCatalog, catalogFrom } from '../src/tags.js';
@@ -1283,6 +1284,39 @@ await test('rounds ask Ember for low reasoning: Meta\'s default is max, billed a
   const e = env({ PICKER: 'random' });
   await round(e, await party(e));
   assert.equal(calls.ember[0].reasoning_effort, 'low');
+});
+
+await test('moviebuddy.pages.dev: every request reaches the same Worker unchanged; other sites are still refused', async () => {
+  const e = env();
+  const PAGES = 'https://moviebuddy.pages.dev';
+  // The service binding the Pages project has: the movie-buddy Worker itself.
+  const pages = { SITE: { fetch: (request) => worker.fetch(request, e) } };
+  const via = (path, { origin = PAGES, body } = {}) => pagesDoor.fetch(new Request(PAGES + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'CF-Connecting-IP': '4.4.4.4', 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  }), pages);
+  const home = await via('/');
+  assert.equal(home.status, 200);
+  assert.match(await home.text(), /Movie Buddy/);
+  const found = await via('/api/find', { body: { text: 'film 101', services: [8] } });
+  assert.equal(found.status, 200, 'a search from the pages.dev page is its own site');
+  assert.equal((await found.json()).byTitle, true);
+  assert.equal((await via('/api/find', { origin: 'https://evil.example', body: { text: 'film 101' } })).status, 403);
+  assert.equal((await via('/api/find', { origin: SITE, body: { text: 'film 101' } })).status, 403, 'the other address cannot call this one');
+});
+
+await test('the old address sends visitors on to moviebuddy.pages.dev, same path; the new one is served', async () => {
+  const e = env({ MOVED_TO: 'https://moviebuddy.pages.dev', MOVED_FROM: 'moviebuddy.workhelio.com' });
+  const old = await worker.fetch(new Request('https://moviebuddy.workhelio.com/s/abcd1234?x=1'), e);
+  assert.equal(old.status, 302);
+  assert.equal(old.headers.get('Location'), 'https://moviebuddy.pages.dev/s/abcd1234?x=1');
+  assert.equal((await worker.fetch(new Request('https://MovieBuddy.workhelio.com/'), e)).headers.get('Location'), 'https://moviebuddy.pages.dev/');
+  const pages = { SITE: { fetch: (request) => worker.fetch(request, e) } };
+  const home = await pagesDoor.fetch(new Request('https://moviebuddy.pages.dev/'), pages);
+  assert.equal(home.status, 200, 'no loop: pages.dev is served, not redirected');
+  assert.equal((await worker.fetch(new Request('https://movie-buddy.workhelio.workers.dev/'), e)).status, 200, 'other addresses are not moved');
+  assert.equal((await worker.fetch(new Request('https://moviebuddy.workhelio.com/'), env())).status, 200, 'with no MOVED_TO, nothing moves');
 });
 
 console.log(`\n${passed} tests passed`);

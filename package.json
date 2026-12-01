@@ -8,6 +8,7 @@
     "local": "node test/dev-server.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "deploy:pages": "cd pages && wrangler pages deploy --branch main",
     "tag": "node scripts/tag-catalog.mjs",
     "trace": "node scripts/export-trace.mjs",
     "feedback": "node scripts/export-feedback.mjs"
