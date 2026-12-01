@@ -1,0 +1,14 @@
+# moviebuddy.pages.dev: a second address for the same site.
+# Every request is handed, unchanged, to the movie-buddy Worker (the one
+# behind moviebuddy.workhelio.com) through a service binding. So both
+# addresses share one copy of the site, its data and its spending limit,
+# and the address bar keeps saying pages.dev.
+#
+# Deploy with:  npm run deploy:pages   (after npm run deploy)
+name = "moviebuddy"
+pages_build_output_dir = "./dist"
+compatibility_date = "2026-11-01"
+
+[[services]]
+binding = "SITE"
+service = "movie-buddy"

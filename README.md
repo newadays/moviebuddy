@@ -1,6 +1,6 @@
 # Movie Buddy
 
-**Try it: [moviebuddy.workhelio.com](https://moviebuddy.workhelio.com/)**
+**Try it: [moviebuddy.pages.dev](https://moviebuddy.pages.dev/)**
 
 Find the film you want across every streaming service you pay for, by typing
 or saying it, even if you can't remember its name. Built on Muse Ember.
@@ -189,6 +189,24 @@ npx wrangler deploy
 ```
 
 Wrangler prints the site's address when it finishes.
+
+### The moviebuddy.pages.dev address
+
+The live site is at moviebuddy.pages.dev. That address is a small Cloudflare
+Pages project, in `pages/`, that hands every request, unchanged, to this
+Worker through a service binding. So there is one copy of the site, its keys,
+its data and its spending limit, and the address bar keeps saying pages.dev.
+The old address, moviebuddy.workhelio.com, sends visitors on to it (the
+`MOVED_TO` and `MOVED_FROM` settings in `wrangler.jsonc`).
+
+```
+npm run deploy          # the Worker: the site itself. Do this first.
+npm run deploy:pages    # the pages.dev front door. Only when pages/ changes.
+```
+
+Don't run `wrangler pages project create` in this repository: newer Wrangler
+turns it into a Worker deploy that picks up `wrangler.jsonc` and takes over the
+site's domain. The project already exists.
 
 For local development with real keys, copy `.dev.vars.example` to `.dev.vars`,
 fill it in, and run `npm run dev`.

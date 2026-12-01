@@ -2612,9 +2612,22 @@ async function handleFindFeedback(request, env) {
   return json({ ok: true, kept: verdict });
 }
 
+// The site moved to MOVED_TO (moviebuddy.pages.dev). Visitors to an old
+// address in MOVED_FROM go there, same path, so old links and shared threes
+// still open. A temporary redirect, so browsers do not remember it forever.
+function movedAway(url, env) {
+  const from = String(env.MOVED_FROM || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (!env.MOVED_TO || !from.includes(url.hostname.toLowerCase())) return null;
+  const to = new URL(url.pathname + url.search, env.MOVED_TO);
+  if (to.host === url.host) return null;
+  return new Response(null, { status: 302, headers: { Location: to.href, 'Cache-Control': 'no-store' } });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const moved = movedAway(url, env);
+    if (moved) return moved;
 
     // Everything that is not the API is the static site.
     // A shared three: the page, with link-preview tags.
