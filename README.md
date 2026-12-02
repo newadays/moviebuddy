@@ -190,8 +190,7 @@ streaming availability from JustWatch (via TMDB), the browser's own speech
 recognition for the mic, and Cloudflare Workers and Pages for hosting. No
 film artwork is stored in this repository: posters are loaded from TMDB at
 runtime under TMDB's terms, and sample mode uses invented titles with no
-images. The code was written with the help of Claude Code, an AI coding
-assistant; its commits say so.
+images.
 
 ## Try it with no keys
 
