@@ -8,7 +8,7 @@
  *   npm run tag                   tag the rest, up to the spending cap
  *   npm run tag -- --compile      only rebuild src/catalog.js from data/tags.jsonl
  *
- *   --max-usd 2        the most all tagging runs together may spend
+ *   --max-usd 3.6      the most all tagging runs together may spend
  *   --concurrency 4    Ember calls at a time
  *   --retry-failed     try again the films whose answer was unusable
  *   --rediscover       search TMDB again instead of reusing data/films.json
@@ -21,6 +21,9 @@
  *           voted rated G or PG: the films Just me asks people to rate.
  *   recent  films released in the last five years with 50+ votes and a
  *           rating of 5.5+: the films rounds recommend.
+ *   search  every film with 100+ votes, any era: the films "Find a film"
+ *           can show under "Films like that". Most voted first, so a run
+ *           stopped by the cap has tagged the films people know best.
  *
  * Each call sees one film's title, year, genres, runtime, US certificate,
  * overview, keywords and up to two excerpts of viewers' reviews, and answers
@@ -54,6 +57,8 @@ const RECENT_YEARS = 5; // as RECENT_YEARS in src/worker.js
 const RECENT_VOTES = 50; // as the Worker's taste and random searches
 const RECENT_RATING = 5.5;
 const RATE_PAGES = 10; // /api/rate-films reads at most ten pages a genre
+const SEARCH_VOTES = 100; // as "Films like that" (filmsLike in src/worker.js): any era, 100+ votes
+const SEARCH_FIRST_YEAR = 1915;
 const MAX_PAGES = 500; // the most pages TMDB serves for one search
 const TMDB_AT_ONCE = 6;
 const SAMPLE = 20; // films a dry run builds prompts for
@@ -229,6 +234,10 @@ export async function discoverFilms(get, { now = new Date(), log = () => {} } = 
       searches.push({ pool: 'rate', pages: RATE_PAGES, params: { ...base, with_genres: id, sort_by: 'vote_count.desc', certification_country: 'US', certification: 'G|PG', without_genres: GENRE_IDS.horror } });
     }
   }
+  // One search a calendar year, so no one search passes TMDB's 500 pages.
+  for (let y = SEARCH_FIRST_YEAR; y <= now.getUTCFullYear(); y += 1) {
+    searches.push({ pool: 'search', pages: MAX_PAGES, params: { ...base, sort_by: 'vote_count.desc', 'vote_count.gte': SEARCH_VOTES, 'primary_release_date.gte': `${y}-01-01`, 'primary_release_date.lte': `${y}-12-31` } });
+  }
   for (const w of yearWindows(now)) {
     searches.push({ pool: 'recent', pages: MAX_PAGES, params: { ...base, sort_by: 'popularity.desc', 'vote_count.gte': RECENT_VOTES, 'vote_average.gte': RECENT_RATING, 'primary_release_date.gte': w.from, 'primary_release_date.lte': w.to } });
   }
@@ -251,18 +260,18 @@ export async function discoverFilms(get, { now = new Date(), log = () => {} } = 
   });
   if (missing) log(`  ${missing} search pages failed and were skipped`);
 
-  const pools = { rate: new Map(), recent: new Map() };
+  const pools = { rate: new Map(), recent: new Map(), search: new Map() };
   searches.forEach((s, i) => results[i].sort((a, b) => a[0] - b[0]).forEach(([, films]) => films.forEach((m) => {
     if (m.poster_path && !pools[s.pool].has(m.id)) {
-      pools[s.pool].set(m.id, { id: m.id, title: m.title, year: (m.release_date || '').slice(0, 4), score: s.pool === 'rate' ? m.vote_count || 0 : m.popularity || 0 });
+      pools[s.pool].set(m.id, { id: m.id, title: m.title, year: (m.release_date || '').slice(0, 4), score: s.pool === 'recent' ? m.popularity || 0 : m.vote_count || 0 });
     }
   })));
   const ordered = (pool) => [...pools[pool].values()].sort((a, b) => b.score - a.score).map(({ score, ...f }) => ({ ...f, pool }));
   const films = [];
   const seen = new Set();
-  [...ordered('rate'), ...ordered('recent')].forEach((f) => { if (!seen.has(f.id)) { seen.add(f.id); films.push(f); } });
+  [...ordered('rate'), ...ordered('recent'), ...ordered('search')].forEach((f) => { if (!seen.has(f.id)) { seen.add(f.id); films.push(f); } });
   const both = [...pools.rate.keys()].filter((id) => pools.recent.has(id)).length;
-  return { films, counts: { rate: pools.rate.size, recent: pools.recent.size, both } };
+  return { films, counts: { rate: pools.rate.size, recent: pools.recent.size, both, search: pools.search.size } };
 }
 
 // ---------------------------------------------------------------------------
@@ -325,7 +334,7 @@ export async function compileCatalog(files, catalogFile) {
 
 export async function tagCatalog(options = {}, deps = {}) {
   const o = {
-    maxUsd: 2, concurrency: 4, limit: Infinity, dryRun: false, compileOnly: false, retryFailed: false, rediscover: false,
+    maxUsd: 3.6, concurrency: 4, limit: Infinity, dryRun: false, compileOnly: false, retryFailed: false, rediscover: false,
     dir: join(ROOT, 'data'), catalogFile: join(ROOT, 'src', 'catalog.js'), ...options,
   };
   const fetchImpl = deps.fetch || ((...args) => globalThis.fetch(...args));
@@ -358,7 +367,7 @@ export async function tagCatalog(options = {}, deps = {}) {
   const spentBefore = (await readJsonl(files.trace)).reduce((sum, c) => sum + (c.costUsd || 0), 0);
   const queue = found.films.filter((f) => !tagged.has(f.id) && (o.retryFailed || !failed.has(f.id))).slice(0, o.limit);
   const c = found.counts;
-  log(`Films: ${n(found.films.length)} (to rate ${n(c.rate)}, recent ${n(c.recent)}, in both ${n(c.both)}). Tagged already ${n(tagged.size)}, unusable before ${n(failed.size)}, to tag now ${n(queue.length)}.`);
+  log(`Films: ${n(found.films.length)} (to rate ${n(c.rate)}, recent ${n(c.recent)}, in both ${n(c.both)}, searchable ${n(c.search || 0)}). Tagged already ${n(tagged.size)}, unusable before ${n(failed.size)}, to tag now ${n(queue.length)}.`);
   log(`Spent on tagging so far: ${usd(spentBefore)} of the ${usd(o.maxUsd)} cap.`);
 
   // 2. A dry run: the prompts for a sample, and what the whole run would cost.
