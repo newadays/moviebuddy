@@ -39,9 +39,10 @@
     // Muse Ember. Past it the agent is switched off. The hackathon limit is
     // $10 and going over disqualifies, so keep a margin, and subtract anything
     // you spend on the same Meta account outside this site.
-    // $6 here plus the catalog tagger's own $2 cap (npm run tag) is $8,
-    // leaving $2 for anything else on the account.
-    "BUDGET_USD": "6.00",
+    // $4.50 here, plus the catalog tagger's cap ($3.60, npm run tag -- --max-usd)
+    // and the search accuracy test's ($0.75, npm run eval), is $8.85 at most,
+    // leaving $1.15 for anything else on the account.
+    "BUDGET_USD": "4.50",
 
     // Per-visitor and per-day limits on starting rounds.
     "ROUNDS_PER_DAY": "10",

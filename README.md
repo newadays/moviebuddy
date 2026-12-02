@@ -81,10 +81,12 @@ What was searched and what came back is kept 30 days for the trace
 Thousands of small Ember calls on real, messy data, at about a hundredth of
 a cent each.
 
-- **Which films:** the 200 most-voted films in each genre, any era, and the
-  200 most voted rated G or PG (the films Just me asks you to rate); and every
-  film from the last five years with 50+ votes and a rating of 5.5+ (the films
-  rounds recommend). 7,723 films on Nov 28.
+- **Which films:** every film the site can show. The 200 most-voted films in
+  each genre, any era, and the 200 most voted rated G or PG (the films Just me
+  asks you to rate); every film from the last five years with 50+ votes and a
+  rating of 5.5+ (the films rounds recommend); and every film with 100+ votes
+  from any era, 1915 on (the films "Find a film" can show under "Films like
+  that"). 7,723 films on Nov 28; **25,788 on Dec 2**.
 - **What Ember reads:** each film's title, year, genres, runtime, US
   certificate, overview, keywords and up to two excerpts of viewers' reviews
   from TMDB, spoilers, sarcasm and rants included.
@@ -93,9 +95,10 @@ a cent each.
   ("tense", "bittersweet", "whimsical"…), pace, and intensity (how dark,
   violent or frightening). Every answer is checked in code; one that fails the
   check is kept out, not guessed at.
-- **What it cost:** 7,723 calls, every answer usable, **$0.98 in all, about
-  $0.00013 a film** (6.15M tokens in, 62% of them billed at the cached rate;
-  1.47M out). Calls ask for `reasoning_effort: "minimal"`: Meta's default is
+- **What it cost:** 25,789 calls, one with no answer and every other answer
+  usable, **$3.17 in all, about $0.00012 a film** (19.8M tokens in, 65% of
+  them billed at the cached rate; 4.84M out). The first 7,723 films cost
+  $0.98 on Nov 28; the other 18,065 cost $2.19 on Dec 2, in about an hour. Calls ask for `reasoning_effort: "minimal"`: Meta's default is
   max, and a 20-film pilot at the default spent about 2,000 output tokens a
   film on a 40-token answer, eight times the cost.
 
@@ -123,7 +126,7 @@ votes, so whether better-fitting films get more yes votes can be measured.
 ```
 npm run tag -- --dry-run     # find the films and price the run: TMDB only, free
 npm run tag -- --limit 20    # a pilot: read data/tags.jsonl before going on
-npm run tag                  # the rest, up to the $2 cap
+npm run tag                  # the rest, up to the $3.60 cap
 npm run deploy               # the Worker reads the new src/catalog.js
 ```
 
@@ -140,12 +143,13 @@ started again; it skips films already tagged.
 
 `data/` is git-ignored, because the trace holds TMDB's text.
 
-**Money.** The tagger has its own cap, `--max-usd` (default $2), for all runs
-together, read from `data/tag-trace.jsonl`. Each call's worst case is set
+**Money.** The tagger has its own cap, `--max-usd` (default $3.60), for all
+runs together, read from `data/tag-trace.jsonl`. Each call's worst case is set
 aside before it starts, so calls running at the same time cannot pass the
 cap, and a call that gets no answer is counted at its worst case, since Meta
-may still have billed it. `BUDGET_USD` is lowered to $6 to make room: $6 for
-the site and $2 for tagging leaves $2 of the $10.
+may still have billed it. `BUDGET_USD` is lowered to $4.50 to make room: $4.50
+for the site, $3.60 for tagging and $0.75 for the search accuracy test is
+$8.85 at most, leaving $1.15 of the $10.
 
 ## Hackathon disclosure
 
@@ -157,7 +161,7 @@ Built for the Meta Muse Ember Hackathon (build window Nov 23 to Dec 2, 2026).
 ## Try it with no keys
 
 ```
-npm test         # 77 tests against stand-in services
+npm test         # 91 tests against stand-in services
 npm run local    # the whole site on http://localhost:8790
 ```
 
@@ -388,11 +392,12 @@ visitors: first name, city and country, and how long ago.
 Going over $10 disqualifies an entry, usage during judging counts, and Meta's
 spend alert only sends an email. So the Worker enforces its own ceiling:
 
-- `BUDGET_USD` in `wrangler.jsonc` (now `6.00`) is the most the whole site
+- `BUDGET_USD` in `wrangler.jsonc` (now `4.50`) is the most the whole site
   may ever spend on Muse Ember. Before each round the Worker checks its running
   total, and once the ceiling is reached Ember is never called again.
-- The catalog tagger runs from your machine, not the site, so it has a cap of
-  its own: $2 by default, for all its runs together. $6 + $2 leaves $2.
+- The catalog tagger and the search accuracy test run from your machine, not
+  the site, so each has a cap of its own, for all its runs together: $3.60
+  and $0.75. $4.50 + $3.60 + $0.75 = $8.85 at most, leaving $1.15.
 - Money spent on rounds that fail is counted too.
 - The usage screen shows the total spent and the ceiling to every visitor.
 
@@ -438,6 +443,52 @@ writes `feedback.jsonl` (one labelled list per line) and prints the metrics
 recomputed from the raw labels, plus NDCG@3 for the ranker's own order of the
 same films, to show whether the agent's reordering helps.
 
+## How often does search find the film you mean?
+
+Measured, not guessed: `npm run eval` (`scripts/eval-find.mjs`).
+
+1. 1,000 films are drawn at random (seeded) from the catalog: 400 that people
+   are asked to rate (well known), 300 from the last five years, and 300 older
+   films with 100+ votes.
+2. Muse Ember is shown each film's facts and writes what someone who has
+   forgotten its title might type or say: one sentence, no words from the
+   title, no names. Half typed, half spoken ("um, that movie where…"). The 4
+   that still used a word from the title were set aside.
+3. Each description goes through the site's real search: the Worker's own
+   `/api/find`, run on a laptop against real TMDB and Muse Ember, with its own
+   storage, so the live site's stats and visitor counts are untouched.
+
+Results on Dec 2, 994 descriptions:
+
+| Films | Found first | In the top 3 | Found at all |
+|---|---|---|---|
+| All | 31% | 32% | 34% |
+| Well known (rated by many) | 53% | 55% | 58% |
+| Last five years | 11% | 11% | 13% |
+| Older, 100+ votes | 22% | 23% | 24% |
+| Typed | 32% | 33% | 36% |
+| Spoken | 30% | 31% | 32% |
+
+What it shows:
+
+- **When Ember names films, the right one is among them 64% of the time**
+  (320 of 498). Half the time it names none, and the page then shows films
+  like the description instead of a wrong guess. Nothing invented reaches the
+  page: every name is checked against TMDB first.
+- **Recent films are the weak spot.** Ember knows little about films from the
+  last few years: 2020s films are found 16% of the time, against 48-58% for
+  the 1990s and 2000s. The next step is a second path for those that does not
+  depend on what the model remembers, such as matching the description
+  against the overviews and keywords of recently released films.
+- Spoken descriptions, with their "um"s and loose wording, do almost as well
+  as typed ones.
+
+The same model writes the descriptions and reads them, which may flatter
+the result; every description, and where its film ranked, is in
+`data/eval-results.jsonl`. Cost: 1,993 Ember calls (999 descriptions, 994
+searches), **$0.39 in all, about $0.0004 a film tested**. The test has its
+own cap, `--max-usd` (default $0.75), read from `data/eval-trace.jsonl`.
+
 ## Proof of usage
 
 The submission needs a prompt/token trace and a Usage-page screenshot.
@@ -451,8 +502,10 @@ reply, token counts and estimated cost, plus totals. Rounds are kept 30 days.
 People appear in prompts only as P1, P2; there are no names in the trace.
 
 If the catalog has been tagged, `trace.json` also has the tagger's totals
-(`catalogTagging`) and the two together (`combined`). Each tagging call, with
-its prompt and reply, is in `data/tag-trace.jsonl`: submit that file too.
+(`catalogTagging`), the search accuracy test's (`searchEvaluation`) and all
+of them together (`combined`). Each tagging call, with its prompt and reply,
+is in `data/tag-trace.jsonl`, and each test call in `data/eval-trace.jsonl`:
+submit both files too.
 
 For the screenshot, open Meta's Usage page, set Nov 23 to Dec 2 and filter to
 Muse Ember.

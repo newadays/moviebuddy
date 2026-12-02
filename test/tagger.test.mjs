@@ -66,13 +66,14 @@ await test('tagger: a dry run finds both pools and prices the run, with no Ember
   const { dir, summary } = await run({ dryRun: true });
   assert.equal(calls.ember.length, 0);
   // The stand-in TMDB: every genre but comedy has films 101-200, comedy 601-700, recent searches 101-200.
-  assert.deepEqual(summary.counts, { rate: 200, recent: 100, both: 100 });
+  assert.deepEqual(summary.counts, { rate: 200, recent: 100, both: 100, search: 100 });
   assert.equal(summary.films, 200);
   assert.ok(summary.perFilmUsd > 0 && summary.estimateUsd > 0);
   const q = discover();
   assert.ok(q.some((p) => p.get('sort_by') === 'vote_count.desc' && p.get('certification') === 'G|PG' && p.get('without_genres') === '27'), 'films to rate with kids watching');
   assert.ok(q.some((p) => p.get('sort_by') === 'popularity.desc' && p.get('vote_count.gte') === '50' && p.get('vote_average.gte') === '5.5'), 'recent films');
-  assert.ok(q.filter((p) => p.get('sort_by') === 'vote_count.desc').every((p) => Number(p.get('page')) <= 10));
+  assert.ok(q.some((p) => p.get('sort_by') === 'vote_count.desc' && p.get('vote_count.gte') === '100' && p.get('primary_release_date.gte') === '1915-01-01'), 'every film search can show, a year at a time');
+  assert.ok(q.filter((p) => p.get('sort_by') === 'vote_count.desc' && !p.get('vote_count.gte')).every((p) => Number(p.get('page')) <= 10));
   assert.equal((await lines(join(dir, 'tag-trace.jsonl'))).length, 0);
   // The films found are kept: the next run does not search again.
   calls.tmdb.length = 0;

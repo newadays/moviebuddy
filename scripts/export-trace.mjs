@@ -66,11 +66,29 @@ const catalogTagging = tagCalls.length ? {
   cachedTokens: tagSum('cachedTokens'),
   estimatedCostUsd: Math.round(tagSum('costUsd') * 1e5) / 1e5,
 } : null;
+// The search accuracy test's calls (scripts/eval-find.mjs), one line each:
+// Ember describing a film, and the search that tries to find it.
+const evalFile = new URL('../data/eval-trace.jsonl', import.meta.url);
+const evalCalls = (await readFile(evalFile, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+const evalSum = (field) => evalCalls.reduce((total, c) => total + (c[field] || 0), 0);
+const searchEvaluation = evalCalls.length ? {
+  file: 'data/eval-trace.jsonl',
+  describeCalls: evalCalls.filter((c) => c.kind === 'describe').length,
+  searches: evalCalls.filter((c) => c.kind === 'find').length,
+  // A search is one Ember call (none when Ember is not reached).
+  emberCalls: evalCalls.filter((c) => c.kind === 'describe').length + evalCalls.filter((c) => c.kind === 'find' && c.outputTokens).length,
+  inputTokens: evalSum('inputTokens'),
+  outputTokens: evalSum('outputTokens'),
+  cachedTokens: evalSum('cachedTokens'),
+  estimatedCostUsd: Math.round(evalSum('costUsd') * 1e5) / 1e5,
+} : null;
+const parts = [totals, catalogTagging, searchEvaluation].filter(Boolean);
+const add = (field) => parts.reduce((total, p) => total + (p[field] || 0), 0);
 const combined = {
-  emberCalls: totals.emberCalls + (catalogTagging ? catalogTagging.emberCalls : 0),
-  inputTokens: totals.inputTokens + (catalogTagging ? catalogTagging.inputTokens : 0),
-  outputTokens: totals.outputTokens + (catalogTagging ? catalogTagging.outputTokens : 0),
-  estimatedCostUsd: Math.round((totals.estimatedCostUsd + (catalogTagging ? catalogTagging.estimatedCostUsd : 0)) * 1e5) / 1e5,
+  emberCalls: add('emberCalls'),
+  inputTokens: add('inputTokens'),
+  outputTokens: add('outputTokens'),
+  estimatedCostUsd: Math.round(add('estimatedCostUsd') * 1e5) / 1e5,
 };
 
 await writeFile('trace.json', JSON.stringify({
@@ -81,6 +99,7 @@ await writeFile('trace.json', JSON.stringify({
   budget: served.last.budget,
   totals,
   catalogTagging,
+  searchEvaluation,
   combined,
   rounds: all,
 }, null, 2));
@@ -91,6 +110,12 @@ console.table(totals);
 if (catalogTagging) {
   console.log('\nCatalog tagging (submit data/tag-trace.jsonl too)');
   console.table(catalogTagging);
+}
+if (searchEvaluation) {
+  console.log('\nSearch accuracy test (submit data/eval-trace.jsonl too)');
+  console.table(searchEvaluation);
+}
+if (parts.length > 1) {
   console.log('\nTogether');
   console.table(combined);
 }
