@@ -154,9 +154,44 @@ $8.85 at most, leaving $1.15 of the $10.
 ## Hackathon disclosure
 
 Built for the Meta Muse Ember Hackathon (build window Nov 23 to Dec 2, 2026).
-- No film artwork is stored in this repository. Posters are loaded from TMDB
-  at runtime under TMDB's terms; sample mode uses invented titles with no
-  images.
+
+**All of it is new work from the build window.** The repository's first
+commit is Nov 24 and its last is Dec 2; every change since is in the commit
+history and the merged pull requests. Nothing here existed before the event.
+
+**What was built during the event:**
+
+- **Find a film:** type or say a film you can't name; Muse Ember names the
+  likely films, each checked against TMDB, shown with where it streams.
+  Includes the mic with its live signal trace and the "Is this the one?"
+  answers.
+- **Recommendations:** Just me (rate films you know, get three picks with
+  reasons) and Watch with friends (a group answers, votes, and agrees on a
+  film), with Ember choosing and explaining the picks.
+- **The tagged catalog:** Ember tagged 25,788 films for mood, tone, pace and
+  intensity, one call per film (`scripts/tag-catalog.mjs`).
+- **The search accuracy test:** Ember describes 1,000 films without their
+  titles and the real search tries to find them (`scripts/eval-find.mjs`).
+- **Running it safely in public:** the spending ceiling, per-visitor and
+  daily limits, the prompt/token trace, the evaluation log and *Data for
+  Nerds*.
+
+**Where Muse Ember is called:** tagging the catalog (one call per film),
+each described search (one call), each recommendation round (one to a few
+calls), and the accuracy test (two calls per film). Every call is logged with
+its prompt, reply, tokens and cost; see [Proof of usage](#proof-of-usage).
+
+**Usage:** Meta Usage page (Nov 23 – Dec 2): $0.00 billed; 20.9M input / 5.6M
+output tokens across 27.9k requests. At list prices, Movie Buddy estimates
+this at about $3.61.
+
+**What it relies on that is not ours:** film data and posters from TMDB,
+streaming availability from JustWatch (via TMDB), the browser's own speech
+recognition for the mic, and Cloudflare Workers and Pages for hosting. No
+film artwork is stored in this repository: posters are loaded from TMDB at
+runtime under TMDB's terms, and sample mode uses invented titles with no
+images. The code was written with the help of Claude Code, an AI coding
+assistant; its commits say so.
 
 ## Try it with no keys
 
